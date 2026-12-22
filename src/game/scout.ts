@@ -112,7 +112,7 @@ export interface ScoutRig {
       lowerTorso?: boolean;
     };
     shifterMarksOpacity?: number;
-    shifterMarksStyle?: 'attack' | 'female';
+    shifterMarksStyle?: 'attack' | 'female' | 'armored';
     biteProgress?: number; // 0..1 raises hand to mouth to bite
     regenProgress?: {
       leftArm?: number;
@@ -193,6 +193,61 @@ function makeTorsoBackTexture(): THREE.CanvasTexture {
   // Lower back horizontal leather strap + waist belt
   ctx.fillRect(0, 82, 128, 10);
   ctx.fillRect(0, 104, 128, 15);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Matching side texture for Scout torso so armpits and lower sides align seamlessly with front/back */
+function makeTorsoSideTexture(torn = false): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  // Off-white shirt lower torso (matches front/back y=72..128)
+  ctx.fillStyle = torn ? '#d9ccb8' : '#e6e0d4';
+  ctx.fillRect(0, 0, 128, 128);
+  // Cropped brown Survey Corps jacket upper half (matches front/back y=0..72)
+  ctx.fillStyle = torn ? '#755032' : '#8b613c';
+  if (torn) {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(128, 0);
+    ctx.lineTo(128, 66);
+    ctx.lineTo(92, 54);
+    ctx.lineTo(66, 70);
+    ctx.lineTo(34, 52);
+    ctx.lineTo(0, 62);
+    ctx.closePath();
+    ctx.fill();
+    // Subtle torn skin peek on lower side
+    ctx.fillStyle = '#e6c5a3';
+    ctx.beginPath();
+    ctx.moveTo(28, 128);
+    ctx.lineTo(48, 96);
+    ctx.lineTo(74, 108);
+    ctx.lineTo(98, 94);
+    ctx.lineTo(108, 128);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(38, 24, 16, 0.45)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(22, 68);
+    ctx.lineTo(54, 88);
+    ctx.moveTo(78, 62);
+    ctx.lineTo(106, 86);
+    ctx.stroke();
+  } else {
+    ctx.fillRect(0, 0, 128, 72);
+    // Subtle jacket bottom hem shadow
+    ctx.fillStyle = '#6c492a';
+    ctx.fillRect(0, 68, 128, 4);
+    // Horizontal leather belly strap + waist belt (matches front/back exactly!)
+    ctx.fillStyle = '#3b281b';
+    ctx.fillRect(0, 56, 128, 9);
+    ctx.fillRect(0, 82, 128, 10);
+    ctx.fillRect(0, 104, 128, 15);
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -386,9 +441,10 @@ function makeCroppedShirtTexture(isBack: boolean): THREE.CanvasTexture {
 }
 
 /**
- * Iconic Attack Titan Shifter facial marks matching the user's attached Eren reference images:
- * Sharp wavy, tapering rusty-crimson/reddish-brown streaks radiating beneath both eyes
- * and fanning downward across the cheeks + curved brow/temple striations (no stiff bar).
+ * Iconic Attack Titan Shifter facial marks strictly matching image_70542f58.png:
+ * ONLY beneath both eyes (no upper brow/forehead marks) — sharp angular zigzagged
+ * ribbons tapering to needle points, with crisp dark rusty-crimson edges and
+ * striated pale fleshy muscle fibers running along each kink!
  */
 function makeShifterFaceMarksTexture(): THREE.CanvasTexture {
   const size = 512;
@@ -397,190 +453,253 @@ function makeShifterFaceMarksTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
 
-  const drawTaperedWavyStreak = (
-    sx: number,
-    sy: number,
-    ex: number,
-    ey: number,
-    baseW: number,
-    tipW: number,
-    curveBend: number,
-    waveAmp: number,
-    waveFreq: number,
-    wavePhase: number,
-    alphaScale = 1
-  ) => {
-    const steps = 28;
-    const leftPts: Array<[number, number]> = [];
-    const rightPts: Array<[number, number]> = [];
-    const centerPts: Array<[number, number]> = [];
+  type SpineNode = [x: number, y: number, halfW: number];
 
-    const dx = ex - sx;
-    const dy = ey - sy;
-    const len = Math.hypot(dx, dy) || 1;
-    const nx = -dy / len;
-    const ny = dx / len;
-
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      // Gentle quadratic arc + organic anime flame-like wave ripple
-      const arc = Math.sin(t * Math.PI) * curveBend;
-      const wave = Math.sin(t * Math.PI * waveFreq + wavePhase) * waveAmp * (0.28 + 0.72 * t);
-      const offset = arc + wave;
-      const cx = sx + dx * t + nx * offset;
-      const cy = sy + dy * t + ny * offset;
-
-      // Smoothly swell slightly just under the root, then taper cleanly to a sharp tip
-      const rootRound = t < 0.08 ? 0.58 + (t / 0.08) * 0.42 : 1;
-      const taper = Math.pow(1 - t, 1.18);
-      const halfW = (tipW + (baseW - tipW) * taper) * 0.5 * rootRound;
-
-      centerPts.push([cx, cy]);
-      leftPts.push([cx - nx * halfW, cy - ny * halfW]);
-      rightPts.push([cx + nx * halfW, cy + ny * halfW]);
-    }
-
-    const tracePolygon = (pad: number) => {
-      ctx.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        const [cx, cy] = centerPts[i];
-        const [lx, ly] = leftPts[i];
-        const vx = lx - cx;
-        const vy = ly - cy;
-        const vlen = Math.hypot(vx, vy) || 1;
-        const extra = pad * (1 - t * 0.7);
-        const px = lx + (vx / vlen) * extra;
-        const py = ly + (vy / vlen) * extra;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+  const computeOffsetLine = (nodes: SpineNode[], lateralFactor: number): Array<[number, number]> => {
+    const out: Array<[number, number]> = [];
+    const n = nodes.length;
+    for (let i = 0; i < n; i++) {
+      const [x, y, hw] = nodes[i];
+      if (i === n - 1 && hw <= 0.01) {
+        out.push([x, y]);
+        continue;
       }
-      for (let i = steps; i >= 0; i--) {
-        const t = i / steps;
-        const [cx, cy] = centerPts[i];
-        const [rx, ry] = rightPts[i];
-        const vx = rx - cx;
-        const vy = ry - cy;
-        const vlen = Math.hypot(vx, vy) || 1;
-        const extra = pad * (1 - t * 0.7);
-        ctx.lineTo(rx + (vx / vlen) * extra, ry + (vy / vlen) * extra);
+
+      let nx = 1;
+      let ny = 0;
+      if (i === 0) {
+        const dx = nodes[1][0] - x;
+        const dy = nodes[1][1] - y;
+        const len = Math.hypot(dx, dy) || 1;
+        // Perpendicular pointing right of travel direction (downward)
+        nx = dy / len;
+        ny = -dx / len;
+      } else if (i === n - 1) {
+        const dx = x - nodes[i - 1][0];
+        const dy = y - nodes[i - 1][1];
+        const len = Math.hypot(dx, dy) || 1;
+        nx = dy / len;
+        ny = -dx / len;
+      } else {
+        const dx1 = x - nodes[i - 1][0];
+        const dy1 = y - nodes[i - 1][1];
+        const l1 = Math.hypot(dx1, dy1) || 1;
+        const n1x = dy1 / l1;
+        const n1y = -dx1 / l1;
+
+        const dx2 = nodes[i + 1][0] - x;
+        const dy2 = nodes[i + 1][1] - y;
+        const l2 = Math.hypot(dx2, dy2) || 1;
+        const n2x = dy2 / l2;
+        const n2y = -dx2 / l2;
+
+        // Sharp angular miter bisector so every zigzag corner stays crisp!
+        let bx = n1x + n2x;
+        let by = n1y + n2y;
+        const bl = Math.hypot(bx, by) || 1;
+        bx /= bl;
+        by /= bl;
+        const dot = Math.max(0.42, bx * n1x + by * n1y);
+        const miter = Math.min(2.1, 1 / dot);
+        nx = bx * miter;
+        ny = by * miter;
+      }
+
+      out.push([x + nx * hw * lateralFactor, y + ny * hw * lateralFactor]);
+    }
+    return out;
+  };
+
+  const drawSharpZigzagRibbon = (nodes: SpineNode[]) => {
+    const leftEdge = computeOffsetLine(nodes, -1);
+    const rightEdge = computeOffsetLine(nodes, 1);
+
+    const traceRibbon = () => {
+      ctx.beginPath();
+      ctx.moveTo(leftEdge[0][0], leftEdge[0][1]);
+      for (let i = 1; i < leftEdge.length; i++) {
+        ctx.lineTo(leftEdge[i][0], leftEdge[i][1]);
+      }
+      for (let i = rightEdge.length - 2; i >= 0; i--) {
+        ctx.lineTo(rightEdge[i][0], rightEdge[i][1]);
       }
       ctx.closePath();
     };
 
-    // Soft warm terracotta bruised halo around the scar edge
-    ctx.fillStyle = `rgba(156, 60, 40, ${(0.34 * alphaScale).toFixed(3)})`;
-    tracePolygon(3.4);
-    ctx.fill();
-
-    // Rich rusty reddish-brown main muscle-mark body
-    ctx.fillStyle = `rgba(128, 34, 24, ${(0.95 * alphaScale).toFixed(3)})`;
-    tracePolygon(0);
-    ctx.fill();
-
-    // Subtle deeper root darkening right below the eyelid rim
-    const rootGrad = ctx.createLinearGradient(sx, sy, sx + dx * 0.52, sy + dy * 0.52);
-    rootGrad.addColorStop(0, `rgba(82, 18, 15, ${(0.62 * alphaScale).toFixed(3)})`);
-    rootGrad.addColorStop(1, 'rgba(82, 18, 15, 0)');
-    ctx.fillStyle = rootGrad;
-    tracePolygon(0);
-    ctx.fill();
-
-    // Fine pale inner fibrous striation (seen in close-up Eren frames)
     ctx.save();
-    ctx.strokeStyle = `rgba(196, 118, 92, ${(0.42 * alphaScale).toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.2, baseW * 0.16);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    const maxI = Math.floor(steps * 0.78);
-    for (let i = 1; i <= maxI; i++) {
-      const [cx, cy] = centerPts[i];
-      if (i === 1) ctx.moveTo(cx, cy);
-      else ctx.lineTo(cx, cy);
+    // Base warm rusty-terracotta exposed muscle fill
+    traceRibbon();
+    ctx.fillStyle = 'rgba(154, 58, 38, 0.96)';
+    ctx.fill();
+
+    // Clip striations strictly inside the sharp zigzag ribbon
+    ctx.clip();
+
+    // Subtle dark burgundy root shadow only at the very top edge beneath the lower eye
+    const topY = nodes[0][1];
+    const rootGrad = ctx.createLinearGradient(0, topY, 0, topY + 26);
+    rootGrad.addColorStop(0, 'rgba(66, 18, 12, 0.58)');
+    rootGrad.addColorStop(1, 'rgba(66, 18, 12, 0)');
+    ctx.fillStyle = rootGrad;
+    ctx.fillRect(0, topY - 12, size, 40);
+
+    // Alternating sharp pale fleshy fibers & deep dark crimson muscle grooves
+    const fibers: Array<{ f: number; color: string; w: number }> = [
+      { f: -0.52, color: 'rgba(232, 194, 162, 0.78)', w: 2.3 },
+      { f: -0.22, color: 'rgba(88, 22, 15, 0.92)', w: 2.0 },
+      { f: 0.04, color: 'rgba(238, 200, 168, 0.74)', w: 2.1 },
+      { f: 0.30, color: 'rgba(88, 22, 15, 0.92)', w: 1.9 },
+      { f: 0.56, color: 'rgba(226, 186, 154, 0.68)', w: 1.9 },
+    ];
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 6;
+    ctx.lineCap = 'butt';
+    for (const fib of fibers) {
+      const pts = computeOffsetLine(nodes, fib.f);
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i][0], pts[i][1]);
+      }
+      ctx.strokeStyle = fib.color;
+      ctx.lineWidth = fib.w;
+      ctx.stroke();
     }
+
+    // Fine dark inner crease along the outer vertical walls for high-contrast anime linework
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = 'rgba(78, 18, 13, 0.94)';
+    ctx.beginPath();
+    ctx.moveTo(leftEdge[0][0], leftEdge[0][1]);
+    for (let i = 1; i < leftEdge.length; i++) ctx.lineTo(leftEdge[i][0], leftEdge[i][1]);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(rightEdge[0][0], rightEdge[0][1]);
+    for (let i = 1; i < rightEdge.length; i++) ctx.lineTo(rightEdge[i][0], rightEdge[i][1]);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Crisp sharp outer dark-crimson edge stroke (NO soft blurred halo!)
+    ctx.save();
+    traceRibbon();
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 6;
+    ctx.strokeStyle = 'rgba(76, 19, 14, 0.88)';
+    ctx.lineWidth = 1.4;
     ctx.stroke();
     ctx.restore();
   };
 
-  const drawErenMarkSet = (side: -1 | 1) => {
-    const eyeX = 256 + side * 110;
-    const eyeY = 232;
-
-    // 7 distinct wavy tapering cheek streaks fanning outward beneath each eye
-    const underEyeStreaks = [
-      { ox: -50, oy: 18, ex: -44, ey: 96, bw: 9.5, bend: -5, wAmp: 3.4, wFreq: 2.3, phase: 0.4, a: 0.88 },
-      { ox: -32, oy: 26, ex: -32, ey: 146, bw: 12.2, bend: -7, wAmp: 4.4, wFreq: 2.6, phase: 1.2, a: 0.96 },
-      { ox: -12, oy: 31, ex: -16, ey: 184, bw: 13.8, bend: -4, wAmp: 4.8, wFreq: 2.8, phase: 2.0, a: 1.0 },
-      { ox: 10, oy: 31, ex: 6, ey: 188, bw: 14.0, bend: 4, wAmp: 5.0, wFreq: 2.7, phase: 0.9, a: 1.0 },
-      { ox: 30, oy: 26, ex: 30, ey: 158, bw: 12.4, bend: 9, wAmp: 4.6, wFreq: 2.5, phase: 2.4, a: 0.96 },
-      { ox: 49, oy: 18, ex: 56, ey: 122, bw: 10.6, bend: 12, wAmp: 3.8, wFreq: 2.2, phase: 0.2, a: 0.92 },
-      { ox: 65, oy: 7, ex: 80, ey: 76, bw: 8.4, bend: 11, wAmp: 2.8, wFreq: 1.9, phase: 1.5, a: 0.84 },
-    ];
-
-    for (const s of underEyeStreaks) {
-      drawTaperedWavyStreak(
-        eyeX + s.ox * side,
-        eyeY + s.oy,
-        eyeX + s.ex * side,
-        eyeY + s.ey,
-        s.bw,
-        1.1,
-        s.bend * side,
-        s.wAmp * side,
-        s.wFreq,
-        s.phase,
-        s.a
-      );
+  const subdivideFlameSpine = (pts: SpineNode[], segSteps = 8): SpineNode[] => {
+    if (pts.length < 3) return pts;
+    const out: SpineNode[] = [];
+    const n = pts.length;
+    for (let i = 0; i < n - 1; i++) {
+      const p0 = pts[Math.max(0, i - 1)];
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const p3 = pts[Math.min(n - 1, i + 2)];
+      const steps = i === n - 2 ? segSteps + 1 : segSteps;
+      for (let s = 0; s < steps; s++) {
+        const t = i === n - 2 && s === segSteps ? 1 : s / segSteps;
+        const t2 = t * t;
+        const t3 = t2 * t;
+        // Uniform Catmull-Rom interpolation for smooth flame flow with sharp end tip
+        const interp = (a: number, b: number, c: number, d: number) =>
+          0.5 *
+          (2 * b +
+            (-a + c) * t +
+            (2 * a - 5 * b + 4 * c - d) * t2 +
+            (-a + 3 * b - 3 * c + d) * t3);
+        const x = interp(p0[0], p1[0], p2[0], p3[0]);
+        const y = interp(p0[1], p1[1], p2[1], p3[1]);
+        const hw = Math.max(0, interp(p0[2], p1[2], p2[2], p3[2]));
+        out.push([x, y, i === n - 2 && s === segSteps ? 0 : hw]);
+      }
     }
+    return out;
+  };
 
-    // Fine outer-corner temple striations fanning horizontally/diagonally beside each eye
-    const outerCornerStreaks = [
-      { ox: 64, oy: -4, ex: 92, ey: -18, bw: 6.4, bend: -3, a: 0.72 },
-      { ox: 60, oy: -12, ex: 90, ey: -36, bw: 6.0, bend: -5, a: 0.68 },
-      { ox: 52, oy: -20, ex: 82, ey: -54, bw: 5.6, bend: -6, a: 0.64 },
-    ];
-    for (const s of outerCornerStreaks) {
-      drawTaperedWavyStreak(
-        eyeX + s.ox * side,
-        eyeY + s.oy,
-        eyeX + s.ex * side,
-        eyeY + s.ey,
-        s.bw,
-        0.9,
-        s.bend * side,
-        1.8 * side,
-        2.0,
-        0.5,
-        s.a
-      );
-    }
+  const drawErenLowerEyeFlames = (side: -1 | 1) => {
+    const eyeX = 256 + side * 114;
+    const eyeY = 236;
 
-    // Subtle arched upper brow / inner-forehead radiating streaks (matching reference #1 & #3)
-    const browStreaks = [
-      { ox: -38, oy: -22, ex: -52, ey: -74, bw: 7.4, bend: -6, a: 0.76 },
-      { ox: -20, oy: -28, ex: -28, ey: -92, bw: 8.4, bend: -4, a: 0.82 },
-      { ox: 0, oy: -30, ex: -2, ey: -96, bw: 8.0, bend: 2, a: 0.78 },
-      { ox: 22, oy: -27, ex: 34, ey: -84, bw: 6.8, bend: 6, a: 0.68 },
+    // Strictly beneath both eyes (NO upper brow/temple marks).
+    // Right eye (side=+1): down -> curve slightly RIGHT -> drop sharply straight down to a fine point.
+    // Left eye  (side=-1): exact mirror opposite (down -> curve slightly LEFT -> sharp downward drop).
+    const flameDefs: SpineNode[][] = [
+      // 1. Innermost near nose: short delicate flame tongue
+      [
+        [-62, 18, 4.6],
+        [-62, 32, 3.8],
+        [-55, 48, 2.7],
+        [-61, 66, 1.3],
+        [-62, 84, 0],
+      ],
+      // 2. Inner-mid flame
+      [
+        [-44, 26, 6.6],
+        [-44, 44, 5.6],
+        [-32, 64, 4.3],
+        [-39, 92, 2.4],
+        [-41, 114, 1.0],
+        [-41, 130, 0],
+      ],
+      // 3. Center-inner flame
+      [
+        [-22, 32, 8.0],
+        [-22, 52, 6.8],
+        [-6, 78, 5.1],
+        [-15, 114, 2.9],
+        [-18, 144, 1.2],
+        [-19, 166, 0],
+      ],
+      // 4. Center-outer main flame (thickest & longest iconic cheek streak!)
+      [
+        [4, 32, 9.4],
+        [4, 56, 8.1],
+        [23, 86, 6.2],
+        [12, 128, 3.8],
+        [9, 170, 1.6],
+        [7, 210, 0],
+      ],
+      // 5. Outer-mid flame
+      [
+        [32, 26, 8.2],
+        [32, 48, 6.9],
+        [51, 76, 5.1],
+        [42, 114, 2.9],
+        [39, 144, 1.2],
+        [38, 166, 0],
+      ],
+      // 6. Outer cheek flame
+      [
+        [56, 16, 6.8],
+        [58, 34, 5.5],
+        [75, 58, 3.9],
+        [68, 86, 2.1],
+        [66, 116, 0],
+      ],
+      // 7. Far outer corner tiny flicker
+      [
+        [76, 4, 4.4],
+        [78, 18, 3.3],
+        [89, 34, 1.8],
+        [85, 58, 0],
+      ],
     ];
-    for (const s of browStreaks) {
-      drawTaperedWavyStreak(
-        eyeX + s.ox * side,
-        eyeY + s.oy,
-        eyeX + s.ex * side,
-        eyeY + s.ey,
-        s.bw,
-        0.9,
-        s.bend * side,
-        2.4 * side,
-        2.1,
-        1.1,
-        s.a
-      );
+
+    for (const def of flameDefs) {
+      const smooth = subdivideFlameSpine(def, 8);
+      const mirrored: SpineNode[] = smooth.map(([lx, ly, hw]) => [eyeX + lx * side, eyeY + ly, hw]);
+      drawSharpZigzagRibbon(mirrored);
     }
   };
 
-  drawErenMarkSet(-1);
-  drawErenMarkSet(1);
+  drawErenLowerEyeFlames(-1);
+  drawErenLowerEyeFlames(1);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -647,6 +766,93 @@ function makeFemaleShifterFaceMarksTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * Armored Titan (Reiner Braun) shifter face marks matching image_0f9c0d3f.png:
+ * - Longer, more vertical sweeping crimson/terracotta streaks descending down both cheeks nearly to the jawline
+ * - Upper temple vertical streaks above outer brow
+ * - Forehead center V-shaped shadow scar
+ * - Curved jaw/chin bracket marks framing outer mouth corners
+ */
+function makeArmoredShifterFaceMarksTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size * 0.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Center forehead vertical V-mark
+  ctx.fillStyle = 'rgba(132, 42, 34, 0.72)';
+  ctx.beginPath();
+  ctx.moveTo(cx - 18, 42);
+  ctx.lineTo(cx, 88);
+  ctx.lineTo(cx + 18, 42);
+  ctx.quadraticCurveTo(cx, 54, cx - 18, 42);
+  ctx.fill();
+
+  const drawSide = (dir: -1 | 1) => {
+    // 5 long vertical-sweeping cheek marks descending from lower eye almost to jaw!
+    const streaks = [
+      { ox: 26, y0: 108, y1: 164, w: 6.0, drift: 4 },
+      { ox: 42, y0: 106, y1: 186, w: 6.4, drift: 8 },
+      { ox: 58, y0: 104, y1: 204, w: 6.2, drift: 11 },
+      { ox: 74, y0: 102, y1: 212, w: 5.8, drift: 13 },
+      { ox: 88, y0: 100, y1: 196, w: 5.0, drift: 11 },
+    ];
+    for (const s of streaks) {
+      const x0 = cx + dir * s.ox;
+      const grad = ctx.createLinearGradient(x0, s.y0, x0 + dir * s.drift, s.y1);
+      grad.addColorStop(0, 'rgba(128, 34, 28, 0.96)');
+      grad.addColorStop(0.65, 'rgba(154, 48, 38, 0.9)');
+      grad.addColorStop(1, 'rgba(148, 44, 34, 0.08)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = s.w;
+      ctx.beginPath();
+      ctx.moveTo(x0, s.y0);
+      ctx.quadraticCurveTo(x0 + dir * (s.drift * 0.45), (s.y0 + s.y1) * 0.52, x0 + dir * s.drift, s.y1);
+      ctx.stroke();
+    }
+
+    // Upper temple vertical streaks above outer brow
+    for (let t = 0; t < 4; t++) {
+      const tx = cx + dir * (58 + t * 12);
+      ctx.strokeStyle = 'rgba(136, 40, 32, 0.72)';
+      ctx.lineWidth = 4.2 - t * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(tx, 78 - t * 4);
+      ctx.lineTo(tx + dir * 4, 48 + t * 3);
+      ctx.stroke();
+    }
+
+    // Curved bracket mark flanking outer mouth corner & jawline
+    ctx.strokeStyle = 'rgba(122, 32, 26, 0.88)';
+    ctx.lineWidth = 5.4;
+    ctx.beginPath();
+    ctx.moveTo(cx + dir * 46, 174);
+    ctx.quadraticCurveTo(cx + dir * 68, 198, cx + dir * 56, 224);
+    ctx.stroke();
+
+    // Lower chin hook curve
+    ctx.lineWidth = 5.0;
+    ctx.beginPath();
+    ctx.moveTo(cx + dir * 6, 218);
+    ctx.lineTo(cx + dir * 6, 232);
+    ctx.quadraticCurveTo(cx + dir * 24, 240, cx + dir * 44, 230);
+    ctx.stroke();
+  };
+
+  drawSide(-1);
+  drawSide(1);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
  * Tall Roblox-proportioned Scout with:
  * - Square blank head (NO face!) + sleek blocky dark hair + toggleable Shifter facial marks
  * - Proper vertical shoulder harness straps + belly & lower-back horizontal leather straps
@@ -670,22 +876,28 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
 
   const frontTex = makeTorsoFrontTexture();
   const backTex = makeTorsoBackTexture();
+  const sideTex = makeTorsoSideTexture(false);
   const tornFrontTex = makeTornTorsoFrontTexture();
   const tornBackTex = makeTornTorsoBackTexture();
+  const tornSideTex = makeTorsoSideTexture(true);
   const croppedFrontTex = makeCroppedShirtTexture(false);
   const croppedBackTex = makeCroppedShirtTexture(true);
   const shifterMarksTex = makeShifterFaceMarksTexture();
   const femaleShifterMarksTex = makeFemaleShifterFaceMarksTexture();
+  const armoredShifterMarksTex = makeArmoredShifterFaceMarksTexture();
   const gripTex = makeGripTexture();
   localTex.push(
     frontTex,
     backTex,
+    sideTex,
     tornFrontTex,
     tornBackTex,
+    tornSideTex,
     croppedFrontTex,
     croppedBackTex,
     shifterMarksTex,
     femaleShifterMarksTex,
+    armoredShifterMarksTex,
     gripTex
   );
   const gripMat = trackMat(new THREE.MeshLambertMaterial({ map: gripTex }));
@@ -699,8 +911,10 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   const tornJacketMat = trackMat(new THREE.MeshLambertMaterial({ color: '#6b472b' }));
   const torsoFrontMat = trackMat(new THREE.MeshLambertMaterial({ map: frontTex }));
   const torsoBackMat = trackMat(new THREE.MeshLambertMaterial({ map: backTex }));
+  const torsoSideMat = trackMat(new THREE.MeshLambertMaterial({ map: sideTex }));
   const tornTorsoFrontMat = trackMat(new THREE.MeshLambertMaterial({ map: tornFrontTex }));
   const tornTorsoBackMat = trackMat(new THREE.MeshLambertMaterial({ map: tornBackTex }));
+  const tornTorsoSideMat = trackMat(new THREE.MeshLambertMaterial({ map: tornSideTex }));
   const croppedTorsoFrontMat = trackMat(new THREE.MeshLambertMaterial({ map: croppedFrontTex }));
   const croppedTorsoBackMat = trackMat(new THREE.MeshLambertMaterial({ map: croppedBackTex }));
   const pantsMat = trackMat(new THREE.MeshLambertMaterial({ color: '#e4dfd4' }));
@@ -776,8 +990,8 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   body.add(upperBody);
 
   // ── Tall Roblox R6 Character Proportions (~2.78m height) ──
-  const cleanTorsoMats = [jacketMat, jacketMat, jacketMat, pantsMat, torsoBackMat, torsoFrontMat];
-  const tornTorsoMats = [tornJacketMat, tornJacketMat, tornJacketMat, tornPantsMat, tornTorsoBackMat, tornTorsoFrontMat];
+  const cleanTorsoMats = [torsoSideMat, torsoSideMat, jacketMat, pantsMat, torsoBackMat, torsoFrontMat];
+  const tornTorsoMats = [tornTorsoSideMat, tornTorsoSideMat, tornJacketMat, tornPantsMat, tornTorsoBackMat, tornTorsoFrontMat];
   const croppedTorsoMats = [skinMat, skinMat, jacketMat, whiteBoxerMat, croppedTorsoBackMat, croppedTorsoFrontMat];
   const bareTorsoMats = [skinMat, skinMat, skinMat, whiteBoxerMat, skinMat, skinMat];
   const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.92, 1.04, 0.46)), cleanTorsoMats);
@@ -1759,7 +1973,12 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
 
     // Titan Shifter face marks (Eren-style streaks OR Annie-style under-eye/chin ticks!)
     const mo = THREE.MathUtils.clamp(shifterMarksOpacity, 0, 1);
-    const targetMarksTex = shifterMarksStyle === 'female' ? femaleShifterMarksTex : shifterMarksTex;
+    const targetMarksTex =
+      shifterMarksStyle === 'female'
+        ? femaleShifterMarksTex
+        : shifterMarksStyle === 'armored'
+          ? armoredShifterMarksTex
+          : shifterMarksTex;
     if (shifterMarksMat.map !== targetMarksTex) {
       shifterMarksMat.map = targetMarksTex;
       shifterMarksMat.needsUpdate = true;

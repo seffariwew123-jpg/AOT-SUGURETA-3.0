@@ -25,6 +25,7 @@ export class OdmAudio {
   private spearLaunchBuf: AudioBuffer | null = null;
   private rpgBlastBuf: AudioBuffer | null = null;
   private thunderBuf: AudioBuffer | null = null;
+  private electricArcBuf: AudioBuffer | null = null;
 
   // Continuous loop nodes
   private gasGain: GainNode | null = null;
@@ -56,6 +57,7 @@ export class OdmAudio {
   private masterVolume = 0.85;
   private enabled = true;
   private initialized = false;
+  private lastElectricTime = 0;
 
   private get out(): AudioNode {
     return this.masterGain ?? this.ctx!.destination;
@@ -151,6 +153,7 @@ export class OdmAudio {
       this.spearLaunchBuf = this.buildRocketLaunchBuffer(sr);
       this.rpgBlastBuf = this.buildRpgBlastBuffer(sr);
       this.thunderBuf = this.buildThunderStrikeBuffer(sr);
+      this.electricArcBuf = this.buildElectricArcBuffer(sr);
 
       // 1. Soft silky gas steam layer (softer & smoother, not harsh!)
       const gasSrc = this.ctx.createBufferSource();
@@ -1167,14 +1170,21 @@ export class OdmAudio {
       d[i] = Math.tanh((raw + 0.14 * raw * Math.abs(raw)) * 1.25);
     }
 
-    // Scattered crisp secondary leader snaps in the first 0.32s
-    for (let k = 0; k < 28; k++) {
-      const tt = Math.pow(Math.random(), 1.65) * 0.32;
+    // Scattered jagged high-frequency air-breakdown crackle bursts in the first 0.45s
+    for (let k = 0; k < 18; k++) {
+      const tt = Math.pow(Math.random(), 1.4) * 0.45;
       const start = Math.floor(tt * sr);
-      const popLen = 18 + Math.floor(Math.random() * 85);
-      const amp = (0.14 + Math.random() * 0.32) * Math.exp(-tt / 0.18);
-      for (let j = 0; j < popLen && start + j < len; j++) {
-        d[start + j] += (Math.random() * 2 - 1) * Math.exp(-j / (popLen * 0.22)) * amp;
+      const streakLen = Math.floor((0.008 + Math.random() * 0.028) * sr);
+      const amp = (0.14 + Math.random() * 0.24) * Math.exp(-tt / 0.26);
+      let prev = 0;
+      for (let j = 0; j < streakLen && start + j < len; j++) {
+        const u = j / streakLen;
+        const env = (u < 0.08 ? u / 0.08 : Math.exp(-(u - 0.08) * 3.8));
+        const w = Math.random() * 2 - 1;
+        // High-pass differentiate to keep it dry, crisp, and sizzling (never melodic or clicky)
+        const hp = w - prev * 0.82;
+        prev = w;
+        d[start + j] += hp * env * amp;
       }
     }
 
@@ -1182,54 +1192,235 @@ export class OdmAudio {
     return buf;
   }
 
-  /** Authentic stochastic high-voltage arcing snap & plasma sizzle (no robotic oscillator buzz!) */
-  playElectricCrackle(intensity = 0.7) {
-    if (!this.enabled || !this.ctx || !this.whiteBuf || !this.pinkBuf) return;
-    const t = this.ctx.currentTime;
-    const lvl = Math.min(0.24, Math.max(0.04, intensity * 0.19));
+  /**
+   * Realistic high-voltage plasma / electric arc buffer (1.6s):
+   * Built purely from chaotic stochastic air-breakdown micro-sparks, jagged ozone
+   * ionization hiss, and noise-modulated 120Hz arc flutter — ZERO musical oscillators!
+   */
+  private buildElectricArcBuffer(sr: number): AudioBuffer {
+    const dur = 1.6;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx!.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
 
-    // Irregular cluster of crisp micro-discharge snaps
-    const snaps = 2 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < snaps; i++) {
-      const off = i * (0.014 + Math.random() * 0.032);
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.whiteBuf;
-      src.playbackRate.value = 0.75 + Math.random() * 0.7;
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(1400 + Math.random() * 2400, t + off);
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(2400 + Math.random() * 3600, t + off);
-      bp.Q.value = 1.4;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, t + off);
-      g.gain.linearRampToValueAtTime(lvl * (0.6 + Math.random() * 0.55), t + off + 0.002);
-      g.gain.exponentialRampToValueAtTime(0.001, t + off + 0.02 + Math.random() * 0.028);
-      src.connect(hp);
-      hp.connect(bp);
-      bp.connect(g);
-      g.connect(this.out);
-      src.start(t + off);
-      src.stop(t + off + 0.06);
+    let hpIn = 0;
+    let hpOut = 0;
+    let midLp = 0;
+    let midHpIn = 0;
+    let midHpOut = 0;
+    let gateTarget = 0.4;
+    let gate = 0.4;
+    let gateCount = 0;
+
+    // 1. Continuous chaotic ionized plasma bed (high-passed & mid-grit filtered noise)
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = Math.random() * 2 - 1;
+
+      // Erratic sputter envelope mimicking unstable air ionization jumping gaps
+      gateCount--;
+      if (gateCount <= 0) {
+        gateCount = Math.floor((0.004 + Math.random() * 0.022) * sr);
+        gateTarget = Math.random() < 0.34 ? 0.08 + Math.random() * 0.18 : 0.45 + Math.random() * 0.85;
+      }
+      gate += (gateTarget - gate) * 0.035;
+
+      // Subtle rectified 120Hz AC power-line roughness modulating NOISE (no synth tone!)
+      const mainsMod = 0.52 + 0.48 * Math.pow(Math.abs(Math.sin(Math.PI * 118 * t + w * 0.08)), 1.6);
+
+      // High-passed air sizzle (> 2.8kHz)
+      const hp = 0.84 * (hpOut + w - hpIn);
+      hpIn = w;
+      hpOut = hp;
+
+      // Mid-band raspy arc body (~900Hz..2.6kHz)
+      midLp += (w - midLp) * 0.31;
+      const mid = 0.91 * (midHpOut + midLp - midHpIn);
+      midHpIn = midLp;
+      midHpOut = mid;
+
+      const bed = (hp * 0.55 + mid * 0.95) * gate * mainsMod;
+      d[i] = Math.tanh(bed * 1.45);
     }
 
-    // Subtle crisp low air-pop under larger arcs
-    if (intensity > 0.55) {
-      const pop = this.ctx.createBufferSource();
-      pop.buffer = this.pinkBuf;
-      const lp = this.ctx.createBiquadFilter();
-      lp.type = 'bandpass';
-      lp.frequency.setValueAtTime(220 + Math.random() * 140, t);
-      lp.Q.value = 0.8;
+    // 2. Dense stochastic micro-discharge snaps (real arc crackling = hundreds of tiny dry sparks)
+    const numSparks = 260;
+    for (let s = 0; s < numSparks; s++) {
+      const start = Math.floor(Math.random() * (len - 220));
+      const burstLen = Math.floor((0.0005 + Math.random() * 0.0032) * sr);
+      const amp = (0.35 + Math.random() * 0.95) * (Math.random() < 0.25 ? 1.55 : 0.72);
+      const pol = Math.random() < 0.5 ? 1 : -1;
+      let lp = 0;
+      for (let j = 0; j < burstLen && start + j < len; j++) {
+        const u = j / burstLen;
+        const env = (u < 0.12 ? u / 0.12 : Math.exp(-(u - 0.12) * 5.2));
+        const grit = (Math.random() * 2 - 1) * 0.78 + pol * 0.22;
+        lp += (grit - lp) * 0.65;
+        d[start + j] += lp * env * amp;
+      }
+    }
+
+    // Soft-clip and normalize for crisp, raw high-voltage realism
+    for (let i = 0; i < len; i++) {
+      d[i] = Math.tanh(d[i] * 1.3);
+    }
+    this.normalizeBuffer(buf, 0.92);
+    return buf;
+  }
+
+  /** Realistic high-voltage electricity / lightning arc crackle (for BOTH Attack & Female Titans!) */
+  playElectricCrackle(intensity = 0.7) {
+    if (!this.enabled || !this.ctx || !this.electricArcBuf || !this.pinkBuf) return;
+    const t = this.ctx.currentTime;
+    if (t - this.lastElectricTime < 0.042) return;
+    this.lastElectricTime = t;
+
+    const lvl = Math.min(0.32, Math.max(0.06, intensity * 0.24));
+    const dur = 0.14 + Math.min(0.24, intensity * 0.16);
+
+    // 1. Primary stochastic high-voltage plasma crackle slice
+    const arc = this.ctx.createBufferSource();
+    arc.buffer = this.electricArcBuf;
+    const startOff = Math.random() * Math.max(0.08, this.electricArcBuf.duration - dur - 0.05);
+    arc.playbackRate.value = 0.88 + Math.random() * 0.34;
+
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(520 + Math.random() * 380, t);
+
+    const peak = this.ctx.createBiquadFilter();
+    peak.type = 'peaking';
+    peak.frequency.setValueAtTime(2600 + Math.random() * 1800, t);
+    peak.Q.value = 1.25;
+    peak.gain.value = 6.5;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(lvl * 1.15, t + 0.006);
+    g.gain.setValueAtTime(lvl * 0.92, t + dur * 0.45);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    arc.connect(hp);
+    hp.connect(peak);
+    peak.connect(g);
+    g.connect(this.out);
+    arc.start(t, startOff, dur + 0.03);
+
+    // 2. Crisp short secondary snap-arc offset slightly (layered natural electricity texture)
+    const snapOff = 0.02 + Math.random() * 0.055;
+    const snapDur = 0.055 + Math.random() * 0.08;
+    const arc2 = this.ctx.createBufferSource();
+    arc2.buffer = this.electricArcBuf;
+    const startOff2 = Math.random() * Math.max(0.08, this.electricArcBuf.duration - snapDur - 0.05);
+    arc2.playbackRate.value = 1.08 + Math.random() * 0.4;
+
+    const bp2 = this.ctx.createBiquadFilter();
+    bp2.type = 'bandpass';
+    bp2.frequency.setValueAtTime(3400 + Math.random() * 2400, t + snapOff);
+    bp2.Q.value = 1.1;
+
+    const g2 = this.ctx.createGain();
+    g2.gain.setValueAtTime(0.001, t + snapOff);
+    g2.gain.linearRampToValueAtTime(lvl * 0.72, t + snapOff + 0.005);
+    g2.gain.exponentialRampToValueAtTime(0.001, t + snapOff + snapDur);
+
+    arc2.connect(bp2);
+    bp2.connect(g2);
+    g2.connect(this.out);
+    arc2.start(t + snapOff, startOff2, snapDur + 0.02);
+
+    // 3. Soft ionized ozone air hiss tail
+    const hiss = this.ctx.createBufferSource();
+    hiss.buffer = this.pinkBuf;
+    const hf = this.ctx.createBiquadFilter();
+    hf.type = 'highpass';
+    hf.frequency.setValueAtTime(3200 + Math.random() * 1400, t);
+    const hg = this.ctx.createGain();
+    hg.gain.setValueAtTime(0.001, t);
+    hg.gain.linearRampToValueAtTime(lvl * 0.28, t + 0.012);
+    hg.gain.exponentialRampToValueAtTime(0.001, t + dur * 1.15);
+    hiss.connect(hf);
+    hf.connect(hg);
+    hg.connect(this.out);
+    hiss.start(t, Math.random() * 0.8, dur * 1.2);
+  }
+
+  /** Realistic solid ice & crystal shatter burst (dry brittle crack + tumbling ice clatter + crisp constant-pitch shard glints) */
+  playCrystalShatter(intensity = 1.0) {
+    if (!this.enabled || !this.ctx || !this.whiteBuf || !this.brownBuf) return;
+    const t = this.ctx.currentTime;
+    const lvl = Math.min(0.42, Math.max(0.1, intensity * 0.3));
+
+    // 1. Solid brittle impact thud (mass of thick ice breaking apart)
+    const thud = this.ctx.createBufferSource();
+    thud.buffer = this.brownBuf;
+    const thudLp = this.ctx.createBiquadFilter();
+    thudLp.type = 'lowpass';
+    thudLp.frequency.setValueAtTime(320, t);
+    thudLp.frequency.exponentialRampToValueAtTime(95, t + 0.14);
+    const thudG = this.ctx.createGain();
+    thudG.gain.setValueAtTime(0.001, t);
+    thudG.gain.linearRampToValueAtTime(lvl * 1.05, t + 0.004);
+    thudG.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    thud.connect(thudLp);
+    thudLp.connect(thudG);
+    thudG.connect(this.out);
+    thud.start(t, Math.random() * 0.4, 0.18);
+
+    // 2. Sharp dry ice fracture crunch (broadband crisp snap, zero pitch bend!)
+    const crunch = this.ctx.createBufferSource();
+    crunch.buffer = this.whiteBuf;
+    const crunchBp = this.ctx.createBiquadFilter();
+    crunchBp.type = 'bandpass';
+    crunchBp.frequency.setValueAtTime(2800 + Math.random() * 900, t);
+    crunchBp.Q.value = 0.75;
+    const crunchG = this.ctx.createGain();
+    crunchG.gain.setValueAtTime(0.001, t);
+    crunchG.gain.linearRampToValueAtTime(lvl * 1.25, t + 0.003);
+    crunchG.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    crunch.connect(crunchBp);
+    crunchBp.connect(crunchG);
+    crunchG.connect(this.out);
+    crunch.start(t, Math.random() * 0.5, 0.14);
+
+    // 3. Cascading broken ice chunk clatter (short tight filtered noise ticks scattering outward)
+    for (let i = 0; i < 10; i++) {
+      const off = 0.015 + Math.pow(Math.random(), 1.2) * 0.34;
+      const tickDur = 0.016 + Math.random() * 0.036;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.whiteBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1900 + Math.random() * 4400, t + off);
+      bp.Q.value = 3.2 + Math.random() * 3.8;
+      const tg = this.ctx.createGain();
+      const tickAmp = lvl * (0.28 + Math.random() * 0.45) * Math.exp(-off * 3.2);
+      tg.gain.setValueAtTime(0.001, t + off);
+      tg.gain.linearRampToValueAtTime(tickAmp, t + off + 0.002);
+      tg.gain.exponentialRampToValueAtTime(0.001, t + off + tickDur);
+      src.connect(bp);
+      bp.connect(tg);
+      tg.connect(this.out);
+      src.start(t + off, Math.random() * 0.7, tickDur + 0.01);
+    }
+
+    // 4. Ultra-brief CONSTANT-PITCH glassy ice shard glints (NO downward string-twang pitch sweep!)
+    const shardFreqs = [3420, 4180, 4960, 5630, 6420, 7180, 8140, 8820];
+    for (let i = 0; i < shardFreqs.length; i++) {
+      const off = 0.008 + Math.random() * 0.24;
+      const pingDur = 0.022 + Math.random() * 0.042;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(shardFreqs[i] * (0.94 + Math.random() * 0.14), t + off);
       const pg = this.ctx.createGain();
-      pg.gain.setValueAtTime(lvl * 0.42, t);
-      pg.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
-      pop.connect(lp);
-      lp.connect(pg);
+      const pingAmp = lvl * (0.12 + Math.random() * 0.12) * Math.exp(-off * 2.8);
+      pg.gain.setValueAtTime(0.001, t + off);
+      pg.gain.linearRampToValueAtTime(pingAmp, t + off + 0.0015);
+      pg.gain.exponentialRampToValueAtTime(0.001, t + off + pingDur);
+      osc.connect(pg);
       pg.connect(this.out);
-      pop.start(t);
-      pop.stop(t + 0.1);
+      osc.start(t + off);
+      osc.stop(t + off + pingDur + 0.008);
     }
   }
 
@@ -1376,60 +1567,79 @@ export class OdmAudio {
   }
 
   /** Piercing, ferocious beastly feminine scream/roar for the Female Titan */
-  playFemaleTitanRoar(dur = 2.45) {
+  playFemaleTitanRoar(dur = 2.45, intense = false) {
     if (!this.enabled || !this.ctx || !this.pinkBuf || !this.brownBuf) return;
     const t = this.ctx.currentTime;
-    const holdEnd = dur * 0.64;
+    const d = intense ? dur * 1.18 : dur;
+    const holdEnd = d * (intense ? 0.7 : 0.64);
+    const pMul = intense ? 1.24 : 1.0;
+    const fMul = intense ? 1.22 : 1.0;
+    const gMul = intense ? 1.32 : 1.0;
+    const qMul = intense ? 1.32 : 1.0;
 
     // 1. High shrieking vocal cords (distinctly feminine pitch register + monstrous harmonic rasp)
     const voices = [
-      { f0: 215, peak: 495, end: 235, type: 'sawtooth' as OscillatorType, gain: 0.19, q: 2.8, bp0: 620, bpPeak: 1920, bpEnd: 680 },
-      { f0: 222, peak: 512, end: 242, type: 'sawtooth' as OscillatorType, gain: 0.15, q: 3.1, bp0: 780, bpPeak: 2350, bpEnd: 790 },
-      { f0: 430, peak: 980, end: 410, type: 'sawtooth' as OscillatorType, gain: 0.12, q: 3.4, bp0: 1120, bpPeak: 2950, bpEnd: 920 },
-      { f0: 645, peak: 1380, end: 590, type: 'triangle' as OscillatorType, gain: 0.08, q: 3.6, bp0: 1650, bpPeak: 3400, bpEnd: 1200 },
+      { f0: 215 * pMul, peak: 495 * pMul, end: 235 * pMul, type: 'sawtooth' as OscillatorType, gain: 0.19 * gMul, q: 2.8 * qMul, bp0: 620 * fMul, bpPeak: 1920 * fMul, bpEnd: 680 * fMul },
+      { f0: 222 * pMul, peak: 512 * pMul, end: 242 * pMul, type: 'sawtooth' as OscillatorType, gain: 0.15 * gMul, q: 3.1 * qMul, bp0: 780 * fMul, bpPeak: 2350 * fMul, bpEnd: 790 * fMul },
+      { f0: 430 * pMul, peak: 980 * pMul, end: 410 * pMul, type: 'sawtooth' as OscillatorType, gain: 0.12 * gMul, q: 3.4 * qMul, bp0: 1120 * fMul, bpPeak: 2950 * fMul, bpEnd: 920 * fMul },
+      { f0: 645 * pMul, peak: 1380 * pMul, end: 590 * pMul, type: 'triangle' as OscillatorType, gain: (intense ? 0.14 : 0.08) * gMul, q: 3.6 * qMul, bp0: 1650 * fMul, bpPeak: 3400 * fMul, bpEnd: 1200 * fMul },
       // Monstrous sub-throat growl underneath so it sounds savage & gigantic, not human
-      { f0: 108, peak: 198, end: 88, type: 'sawtooth' as OscillatorType, gain: 0.16, q: 1.8, bp0: 280, bpPeak: 720, bpEnd: 220 },
+      { f0: 108 * (intense ? 1.08 : 1.0), peak: 198 * (intense ? 1.12 : 1.0), end: 88, type: 'sawtooth' as OscillatorType, gain: 0.16 * gMul, q: 1.8, bp0: 280, bpPeak: 720 * fMul, bpEnd: 220 },
     ];
+    if (intense) {
+      // Extra ear-splitting high overtone when her cheeks are ripped wide open!
+      voices.push({
+        f0: 960,
+        peak: 2180,
+        end: 820,
+        type: 'sawtooth' as OscillatorType,
+        gain: 0.11,
+        q: 4.5,
+        bp0: 2100,
+        bpPeak: 4200,
+        bpEnd: 1450,
+      });
+    }
 
     for (const v of voices) {
       const osc = this.ctx.createOscillator();
       osc.type = v.type;
       osc.frequency.setValueAtTime(v.f0, t);
-      osc.frequency.exponentialRampToValueAtTime(v.peak, t + 0.24);
-      osc.frequency.linearRampToValueAtTime(v.peak * 0.9, t + holdEnd);
-      osc.frequency.exponentialRampToValueAtTime(v.end, t + dur);
+      osc.frequency.exponentialRampToValueAtTime(v.peak, t + (intense ? 0.16 : 0.24));
+      osc.frequency.linearRampToValueAtTime(v.peak * (intense ? 0.94 : 0.9), t + holdEnd);
+      osc.frequency.exponentialRampToValueAtTime(v.end, t + d);
 
       // Fast feral scream vibrato / throat flutter
       const vib = this.ctx.createOscillator();
       vib.type = 'sine';
-      vib.frequency.value = 24 + Math.random() * 11;
+      vib.frequency.value = (intense ? 30 : 24) + Math.random() * 11;
       const vibG = this.ctx.createGain();
-      vibG.gain.value = v.f0 * 0.075;
+      vibG.gain.value = v.f0 * (intense ? 0.095 : 0.075);
       vib.connect(vibG);
       vibG.connect(osc.frequency);
 
       // Harsh vocal distortion rasp via soft FM
       const rasp = this.ctx.createOscillator();
       rasp.type = 'triangle';
-      rasp.frequency.value = 58 + Math.random() * 24;
+      rasp.frequency.value = (intense ? 72 : 58) + Math.random() * 24;
       const raspG = this.ctx.createGain();
-      raspG.gain.value = v.f0 * 0.09;
+      raspG.gain.value = v.f0 * (intense ? 0.135 : 0.09);
       rasp.connect(raspG);
       raspG.connect(osc.frequency);
 
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
       bp.frequency.setValueAtTime(v.bp0, t);
-      bp.frequency.exponentialRampToValueAtTime(v.bpPeak, t + 0.26);
+      bp.frequency.exponentialRampToValueAtTime(v.bpPeak, t + (intense ? 0.18 : 0.26));
       bp.frequency.linearRampToValueAtTime(v.bpPeak * 0.84, t + holdEnd);
-      bp.frequency.exponentialRampToValueAtTime(v.bpEnd, t + dur);
+      bp.frequency.exponentialRampToValueAtTime(v.bpEnd, t + d);
       bp.Q.value = v.q;
 
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(v.gain, t + 0.14);
-      g.gain.linearRampToValueAtTime(v.gain * 0.84, t + holdEnd);
-      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      g.gain.linearRampToValueAtTime(v.gain, t + (intense ? 0.09 : 0.14));
+      g.gain.linearRampToValueAtTime(v.gain * 0.86, t + holdEnd);
+      g.gain.exponentialRampToValueAtTime(0.001, t + d);
 
       osc.connect(bp);
       bp.connect(g);
@@ -1438,9 +1648,9 @@ export class OdmAudio {
       osc.start(t);
       vib.start(t);
       rasp.start(t);
-      osc.stop(t + dur + 0.06);
-      vib.stop(t + dur + 0.06);
-      rasp.stop(t + dur + 0.06);
+      osc.stop(t + d + 0.06);
+      vib.stop(t + d + 0.06);
+      rasp.stop(t + d + 0.06);
     }
 
     // 2. Shrill high-register tearing breath / shriek texture (looped so it never cuts early!)
@@ -1449,21 +1659,21 @@ export class OdmAudio {
     shriekNoise.loop = true;
     const snf = this.ctx.createBiquadFilter();
     snf.type = 'bandpass';
-    snf.frequency.setValueAtTime(1250, t);
-    snf.frequency.exponentialRampToValueAtTime(2850, t + 0.26);
-    snf.frequency.linearRampToValueAtTime(2150, t + holdEnd);
-    snf.frequency.exponentialRampToValueAtTime(780, t + dur);
-    snf.Q.value = 1.4;
+    snf.frequency.setValueAtTime(1250 * fMul, t);
+    snf.frequency.exponentialRampToValueAtTime(2850 * fMul, t + (intense ? 0.18 : 0.26));
+    snf.frequency.linearRampToValueAtTime(2150 * fMul, t + holdEnd);
+    snf.frequency.exponentialRampToValueAtTime(780 * fMul, t + d);
+    snf.Q.value = intense ? 1.85 : 1.4;
     const sng = this.ctx.createGain();
     sng.gain.setValueAtTime(0.001, t);
-    sng.gain.linearRampToValueAtTime(0.28, t + 0.15);
-    sng.gain.linearRampToValueAtTime(0.22, t + holdEnd);
-    sng.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    sng.gain.linearRampToValueAtTime(intense ? 0.36 : 0.28, t + (intense ? 0.1 : 0.15));
+    sng.gain.linearRampToValueAtTime(intense ? 0.3 : 0.22, t + holdEnd);
+    sng.gain.exponentialRampToValueAtTime(0.001, t + d);
     shriekNoise.connect(snf);
     snf.connect(sng);
     sng.connect(this.out);
     shriekNoise.start(t);
-    shriekNoise.stop(t + dur + 0.06);
+    shriekNoise.stop(t + d + 0.06);
 
     // 3. Reverberating cavernous roar echo tail (looped brown noise fading smoothly past roar end)
     const echo = this.ctx.createBufferSource();
@@ -1471,19 +1681,180 @@ export class OdmAudio {
     echo.loop = true;
     const ef = this.ctx.createBiquadFilter();
     ef.type = 'bandpass';
-    ef.frequency.setValueAtTime(520, t + 0.18);
-    ef.frequency.exponentialRampToValueAtTime(260, t + dur + 0.65);
+    ef.frequency.setValueAtTime(520 * (intense ? 1.15 : 1.0), t + 0.18);
+    ef.frequency.exponentialRampToValueAtTime(260, t + d + (intense ? 0.85 : 0.65));
     ef.Q.value = 0.7;
     const eg = this.ctx.createGain();
     eg.gain.setValueAtTime(0.001, t + 0.18);
-    eg.gain.linearRampToValueAtTime(0.18, t + 0.55);
-    eg.gain.linearRampToValueAtTime(0.13, t + holdEnd);
-    eg.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.65);
+    eg.gain.linearRampToValueAtTime(intense ? 0.24 : 0.18, t + 0.5);
+    eg.gain.linearRampToValueAtTime(intense ? 0.17 : 0.13, t + holdEnd);
+    eg.gain.exponentialRampToValueAtTime(0.001, t + d + (intense ? 0.85 : 0.65));
     echo.connect(ef);
     ef.connect(eg);
     eg.connect(this.out);
     echo.start(t + 0.18);
-    echo.stop(t + dur + 0.7);
+    echo.stop(t + d + (intense ? 0.9 : 0.7));
+  }
+
+  /** Deep, heavy, rumbling gravelly roar for the Armored Titan */
+  playArmoredTitanRoar(dur = 2.95) {
+    if (!this.enabled || !this.ctx || !this.pinkBuf || !this.brownBuf) return;
+    const t = this.ctx.currentTime;
+    const holdEnd = dur * 0.68;
+
+    // 1. Massive low-register chest resonance & thick guttural brass growl
+    const voices = [
+      { f0: 66, peak: 112, end: 54, type: 'sawtooth' as OscillatorType, gain: 0.24, q: 1.9, bp0: 140, bpPeak: 310, bpEnd: 110 },
+      { f0: 71, peak: 118, end: 58, type: 'sawtooth' as OscillatorType, gain: 0.19, q: 2.1, bp0: 180, bpPeak: 390, bpEnd: 140 },
+      { f0: 132, peak: 224, end: 108, type: 'sawtooth' as OscillatorType, gain: 0.15, q: 2.5, bp0: 290, bpPeak: 680, bpEnd: 240 },
+      { f0: 44, peak: 62, end: 36, type: 'triangle' as OscillatorType, gain: 0.22, q: 1.1, bp0: 85, bpPeak: 145, bpEnd: 70 },
+    ];
+    for (const v of voices) {
+      const osc = this.ctx.createOscillator();
+      osc.type = v.type;
+      osc.frequency.setValueAtTime(v.f0, t);
+      osc.frequency.exponentialRampToValueAtTime(v.peak, t + 0.34);
+      osc.frequency.linearRampToValueAtTime(v.peak * 0.88, t + holdEnd);
+      osc.frequency.exponentialRampToValueAtTime(v.end, t + dur);
+
+      const rasp = this.ctx.createOscillator();
+      rasp.type = 'sawtooth';
+      rasp.frequency.value = 34 + Math.random() * 12;
+      const raspG = this.ctx.createGain();
+      raspG.gain.value = v.f0 * 0.16;
+      rasp.connect(raspG);
+      raspG.connect(osc.frequency);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(v.bp0, t);
+      bp.frequency.exponentialRampToValueAtTime(v.bpPeak, t + 0.36);
+      bp.frequency.linearRampToValueAtTime(v.bpPeak * 0.82, t + holdEnd);
+      bp.frequency.exponentialRampToValueAtTime(v.bpEnd, t + dur);
+      bp.Q.value = v.q;
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(v.gain, t + 0.24);
+      g.gain.linearRampToValueAtTime(v.gain * 0.88, t + holdEnd);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.out);
+      osc.start(t);
+      rasp.start(t);
+      osc.stop(t + dur + 0.08);
+      rasp.stop(t + dur + 0.08);
+    }
+
+    // 2. Heavy pressurized steam/smoke exhale hissing out of both sides of his jaw!
+    const steam = this.ctx.createBufferSource();
+    steam.buffer = this.brownBuf;
+    steam.loop = true;
+    const sf = this.ctx.createBiquadFilter();
+    sf.type = 'bandpass';
+    sf.frequency.setValueAtTime(240, t);
+    sf.frequency.exponentialRampToValueAtTime(620, t + 0.38);
+    sf.frequency.exponentialRampToValueAtTime(190, t + dur + 0.4);
+    sf.Q.value = 0.85;
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.32, t + 0.25);
+    sg.gain.linearRampToValueAtTime(0.24, t + holdEnd);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.4);
+    steam.connect(sf);
+    sf.connect(sg);
+    sg.connect(this.out);
+    steam.start(t);
+    steam.stop(t + dur + 0.45);
+  }
+
+  /** Heavy bony/stone armor plate shattering & cracking sound */
+  playArmorShatter(intensity = 1.0) {
+    if (!this.enabled || !this.ctx || !this.brownBuf || !this.pinkBuf) return;
+    const t = this.ctx.currentTime;
+    const v = Math.min(0.45, Math.max(0.14, intensity * 0.34));
+
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.pinkBuf;
+    const cf = this.ctx.createBiquadFilter();
+    cf.type = 'bandpass';
+    cf.frequency.setValueAtTime(1150, t);
+    cf.frequency.exponentialRampToValueAtTime(280, t + 0.28);
+    cf.Q.value = 1.6;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(v, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    crack.connect(cf);
+    cf.connect(cg);
+    cg.connect(this.out);
+    crack.start(t);
+    crack.stop(t + 0.34);
+
+    // Secondary cascading plate/stone debris clatter
+    for (let i = 0; i < 4; i++) {
+      const dt = 0.04 + i * 0.055 + Math.random() * 0.025;
+      const cl = this.ctx.createOscillator();
+      cl.type = 'triangle';
+      const f = 220 + Math.random() * 340;
+      cl.frequency.setValueAtTime(f, t + dt);
+      cl.frequency.exponentialRampToValueAtTime(f * 0.45, t + dt + 0.11);
+      const clg = this.ctx.createGain();
+      clg.gain.setValueAtTime(v * (0.42 - i * 0.07), t + dt);
+      clg.gain.exponentialRampToValueAtTime(0.001, t + dt + 0.12);
+      cl.connect(clg);
+      clg.connect(this.out);
+      cl.start(t + dt);
+      cl.stop(t + dt + 0.14);
+    }
+
+    const boom = this.ctx.createOscillator();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(96, t);
+    boom.frequency.exponentialRampToValueAtTime(32, t + 0.28);
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(v * 0.8, t);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    boom.connect(bg);
+    bg.connect(this.out);
+    boom.start(t);
+    boom.stop(t + 0.32);
+  }
+
+  /** Massive seismic earth-shattering ground slam quake */
+  playGroundSlamQuake() {
+    if (!this.enabled || !this.ctx || !this.brownBuf || !this.pinkBuf) return;
+    const t = this.ctx.currentTime;
+
+    const sub = this.ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(84, t);
+    sub.frequency.exponentialRampToValueAtTime(22, t + 0.55);
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.46, t);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.62);
+    sub.connect(sg);
+    sg.connect(this.out);
+    sub.start(t);
+    sub.stop(t + 0.65);
+
+    const rumble = this.ctx.createBufferSource();
+    rumble.buffer = this.brownBuf;
+    const rf = this.ctx.createBiquadFilter();
+    rf.type = 'lowpass';
+    rf.frequency.setValueAtTime(320, t);
+    rf.frequency.exponentialRampToValueAtTime(95, t + 0.72);
+    const rg = this.ctx.createGain();
+    rg.gain.setValueAtTime(0.42, t);
+    rg.gain.exponentialRampToValueAtTime(0.001, t + 0.78);
+    rumble.connect(rf);
+    rf.connect(rg);
+    rg.connect(this.out);
+    rumble.start(t);
+    rumble.stop(t + 0.8);
+
+    this.playArmorShatter(1.1);
   }
 
   /** Heavy earth-shaking Titan footstep thud */

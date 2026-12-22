@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, Hand, Heart, Menu, Package, RotateCcw, Scissors, Shirt, SlidersHorizontal, Sword, UserCheck, Venus, Volume2, VolumeX, X, Zap } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, Hand, Heart, Menu, Package, RotateCcw, Scissors, Shield, Shirt, SlidersHorizontal, Sword, UserCheck, Venus, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { OdmEngine } from './game/engine';
 import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, GrabArrowKey, GRAPHICS_PRESET_CONFIGS, GraphicsPreset, HudSnapshot, OdmTuning, PartState, TitanPartKey, TitanPartsMap } from './game/types';
@@ -228,6 +228,8 @@ const INITIAL_HUD: HudSnapshot = {
   playerGrabIsMindless: false,
   playerGrabTimeLeft: 0,
   playerGrabTimeLimit: 5,
+  armoredLegArmorBroken: false,
+  armoredLegArmorRegen: 0,
   fps: 0,
 };
 
@@ -375,7 +377,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Top-Center Role Switcher: Human | Attack | Female */}
+      {/* Top-Center Role Switcher: Human | Attack | Female | Armored */}
       {hud.started && (
         <div
           dir="ltr"
@@ -412,6 +414,17 @@ export default function App() {
           >
             <Venus className="h-3.5 w-3.5" />
             <span>Female</span>
+          </button>
+          <button
+            onClick={() => engineRef.current?.setRole('shifter', 'armored')}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-bold tracking-wide transition-colors ${
+              hud.role === 'shifter' && hud.titanType === 'armored'
+                ? 'bg-[#d6c59f] text-stone-950 shadow'
+                : 'text-white/80 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Shield className="h-3.5 w-3.5" />
+            <span>Armored</span>
           </button>
         </div>
       )}
@@ -616,24 +629,30 @@ export default function App() {
               <div className="flex items-center gap-2 rounded-md border border-amber-400/40 bg-[rgba(18,16,12,0.85)] px-3 py-1.5 text-xs font-bold text-amber-200 shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
                 <Zap className="h-3.5 w-3.5 text-amber-400" />
                 <span>
-                  {hud.titanPhase === 'human' && (hud.titanType === 'female' ? 'اضغط F للتحول إلى العملاق الأنثى' : 'اضغط F للتحول إلى العملاق')}
+                  {hud.titanPhase === 'human' && (hud.titanType === 'female' ? 'اضغط F للتحول إلى العملاق الأنثى' : hud.titanType === 'armored' ? 'اضغط F للتحول إلى العملاق المدرّع' : 'اضغط F للتحول إلى العملاق')}
                   {hud.titanPhase === 'biting' && 'عض اليد...'}
                   {hud.titanPhase === 'charging' && 'تدفق الكهرباء...'}
                   {hud.titanPhase === 'strike' && 'الصاعقة!'}
-                  {hud.titanPhase === 'forming' && (hud.titanType === 'female' ? 'يتشكل جسم العملاق الأنثى...' : 'يتشكل جسم العملاق...')}
-                  {hud.titanPhase === 'roaring' && (hud.titanType === 'female' ? 'صرخة العملاق الأنثى!' : 'زئير العملاق!')}
+                  {hud.titanPhase === 'forming' && (hud.titanType === 'female' ? 'يتشكل جسم العملاق الأنثى...' : hud.titanType === 'armored' ? 'يتشكل درع العملاق المدرّع...' : 'يتشكل جسم العملاق...')}
+                  {hud.titanPhase === 'roaring' && (hud.titanType === 'female' ? 'صرخة العملاق الأنثى!' : hud.titanType === 'armored' ? 'زئير المدرّع الثقيل!' : 'زئير العملاق!')}
                   {hud.titanPhase === 'titan' && (
                     hud.titanFreeFalling
                       ? 'سقوط حر متسارع! انظر للأسفل لتسريع الهبوط · G خروج في الهواء'
-                      : hud.titanType === 'female'
-                        ? 'العملاق الأنثى (نموذج أولي) · WASD حركة · Space قفز · G خروج جزئي · F نزع التحول'
-                        : hud.titanBlocking
-                          ? 'دفاع X (F)'
-                          : hud.titanCombatMode === 'combat'
-                            ? 'نمط القتال · M1 لكمة · Q/E ركلة · T تصلب · Z تجمد · X صراخ · R إمساك'
-                            : hud.titanHoldingTarget !== 'none'
-                              ? 'ممسك باللاعب · Q/E إنزال · M1 رمي · Y أكل · F تثبيت (40ث) · Z تجمد · X صراخ'
-                              : 'نمط الإمساك · Q/E إمساك يسار/يمين · R قتال · F تثبيت (40ث) · Z تجمد · X صراخ'
+                      : hud.titanBlocking
+                        ? 'دفاع X (F)'
+                        : hud.titanCombatMode === 'combat'
+                          ? hud.titanType === 'female'
+                            ? 'نمط القتال (الأنثى) · M1 لكمة · Q/E ركلة · C ركلة الرقبة · T تصلب · Z تجمد · X صراخ · R إمساك'
+                            : hud.titanType === 'armored'
+                              ? 'نمط القتال (المدرّع) · M1 لكمة · Q/E ركلة · C خبطة الأرض · Z اندفاع الاختراق · T كسر درع الساق · X صراخ · R إمساك'
+                              : 'نمط القتال · M1 لكمة · Q/E ركلة · C هجمة الاندفاع · T تصلب · Z تجمد · X صراخ · R إمساك'
+                          : hud.titanHoldingTarget !== 'none'
+                            ? hud.titanType === 'armored'
+                              ? 'ممسك باللاعب · Q/E إنزال · M1 رمي · Y أكل · F تثبيت (40ث) · X صراخ'
+                              : 'ممسك باللاعب · Q/E إنزال · M1 رمي · Y أكل · F تثبيت (40ث) · Z تجمد · X صراخ'
+                            : hud.titanType === 'armored'
+                              ? 'نمط الإمساك (المدرّع) · Q/E إمساك · C خبطة الأرض · Z اندفاع الاختراق · T كسر درع الساق · R قتال · X صراخ'
+                              : 'نمط الإمساك · Q/E إمساك يسار/يمين · C قدرة خاصة · R قتال · F تثبيت (40ث) · Z تجمد · X صراخ'
                   )}
                   {hud.titanPhase === 'napePeek' && (
                     hud.titanHoldingTarget !== 'none'
@@ -655,6 +674,20 @@ export default function App() {
                 <div className="flex items-center gap-2 rounded-md border border-sky-300/70 bg-sky-950/90 px-3 py-1 text-[11px] font-bold text-sky-100 shadow-[0_0_16px_rgba(56,189,248,0.4)]">
                   <span>تصلب مفعّل (ضرر اللكمة ×2 · محمي ضد السيوف)</span>
                   <span className="font-hud text-sky-300">{hud.titanHardeningTimer.toFixed(1)}s</span>
+                </div>
+              )}
+              {hud.titanType === 'armored' && hud.titanPhase === 'titan' && (
+                <div className={`flex items-center gap-2 rounded-md border px-3 py-1 text-[11px] font-bold shadow ${
+                  hud.armoredLegArmorBroken
+                    ? 'border-amber-300/70 bg-amber-950/90 text-amber-100'
+                    : 'border-stone-400/50 bg-stone-900/85 text-stone-200'
+                }`}>
+                  <Shield className="h-3.5 w-3.5 text-[#d6c59f]" />
+                  <span>
+                    {hud.armoredLegArmorBroken
+                      ? `درع الساق مكسور — الركض (Shift) متاح · إعادة التشكّل: ${Math.round((hud.armoredLegArmorRegen ?? 0) * 100)}%`
+                      : 'درع الساق سليم — اضغط T لكسره وفتح الركض (Shift)'}
+                  </span>
                 </div>
               )}
               {hud.titanHardeningBlockMsg && (
@@ -1811,14 +1844,34 @@ export default function App() {
                     إنسان
                   </button>
                   <button
-                    onClick={() => engineRef.current?.setRole('shifter')}
+                    onClick={() => engineRef.current?.setRole('shifter', 'attack')}
                     className={`cursor-pointer rounded-xl px-2.5 py-2 text-[11px] font-semibold transition-colors ${
-                      hud.role === 'shifter'
+                      hud.role === 'shifter' && hud.titanType === 'attack'
                         ? 'bg-amber-500/30 text-amber-100 ring-1 ring-amber-400/40'
                         : 'bg-white/6 text-slate-300 hover:bg-white/12'
                     }`}
                   >
                     عملاق هجوم
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.setRole('shifter', 'female')}
+                    className={`cursor-pointer rounded-xl px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                      hud.role === 'shifter' && hud.titanType === 'female'
+                        ? 'bg-rose-400/30 text-rose-100 ring-1 ring-rose-400/40'
+                        : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                    }`}
+                  >
+                    عملاق أنثى
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.setRole('shifter', 'armored')}
+                    className={`cursor-pointer rounded-xl px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                      hud.role === 'shifter' && hud.titanType === 'armored'
+                        ? 'bg-[#d6c59f]/30 text-[#efe5cf] ring-1 ring-[#d6c59f]/50'
+                        : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                    }`}
+                  >
+                    عملاق مدرّع
                   </button>
                 </div>
               </div>
@@ -2339,6 +2392,59 @@ export default function App() {
                       <Zap className="h-3.5 w-3.5 text-amber-300" />
                       <span>تفجير الوجه بالرمح</span>
                     </button>
+                    <div className="mt-1 text-[10px] font-semibold text-slate-400">
+                      تجربة قدرات زر C
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => engineRef.current?.debugTestFemaleKick(false, false)}
+                        className="cursor-pointer rounded-lg bg-pink-500/18 px-2 py-2 text-[10px] font-semibold text-pink-200 transition-colors hover:bg-pink-500/30"
+                      >
+                        ركلة الأنثى (عادي)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestFemaleKick(true, false)}
+                        className="cursor-pointer rounded-lg bg-sky-500/18 px-2 py-2 text-[10px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/30"
+                      >
+                        ركلة الأنثى (ضد F)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestFemaleKick(true, true)}
+                        className="col-span-2 cursor-pointer rounded-lg bg-indigo-500/20 px-2 py-2 text-[10px] font-semibold text-indigo-200 transition-colors hover:bg-indigo-500/35"
+                      >
+                        ركلة الأنثى (ضد F مع تصلّب T)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestAttackTackle(false)}
+                        className="cursor-pointer rounded-lg bg-amber-500/18 px-2 py-2 text-[10px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/30"
+                      >
+                        هجمة المهاجم (عادي)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestAttackTackle(true)}
+                        className="cursor-pointer rounded-lg bg-cyan-500/18 px-2 py-2 text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/30"
+                      >
+                        هجمة المهاجم (مع T)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestArmoredChargeWall()}
+                        className="cursor-pointer rounded-lg bg-[#c3b18a]/22 px-2 py-2 text-[10px] font-semibold text-[#efe5cf] transition-colors hover:bg-[#c3b18a]/38"
+                      >
+                        اختراق الجدار (المدرّع Z)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestArmoredSlam()}
+                        className="cursor-pointer rounded-lg bg-stone-500/25 px-2 py-2 text-[10px] font-semibold text-stone-100 transition-colors hover:bg-stone-500/40"
+                      >
+                        زلزال الأرض (المدرّع C)
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTestFemaleKickVsArmored()}
+                        className="col-span-2 cursor-pointer rounded-lg bg-rose-500/20 px-2 py-2 text-[10px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/35"
+                      >
+                        ركلة الأنثى ضد المدرّع
+                      </button>
+                    </div>
                     <div className="grid grid-cols-2 gap-1.5">
                       {(
                         [
@@ -2555,8 +2661,20 @@ export default function App() {
                       قتال / إمساك
                     </span>
                     <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">Q/E</kbd>
+                      {hud.titanCombatMode === 'grab' ? 'إمساك' : 'ركل'}
+                    </span>
+                    <span className="whitespace-nowrap">
                       <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">M1</kbd>
                       هجوم
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">C</kbd>
+                      {hud.titanType === 'female' ? 'ركلة الرقبة' : hud.titanType === 'armored' ? 'خبطة الأرض' : 'هجمة الاندفاع'}
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">T</kbd>
+                      {hud.titanType === 'armored' ? 'كسر درع الساق' : 'تصلب'}
                     </span>
                     <span className="whitespace-nowrap">
                       <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">X</kbd>
@@ -2564,7 +2682,7 @@ export default function App() {
                     </span>
                     <span className="whitespace-nowrap">
                       <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">Z</kbd>
-                      تجمد
+                      {hud.titanType === 'armored' ? 'اندفاع الاختراق' : 'تجمد'}
                     </span>
                     <span className="whitespace-nowrap">
                       <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">G</kbd>
