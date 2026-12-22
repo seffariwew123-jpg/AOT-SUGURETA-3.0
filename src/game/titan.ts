@@ -2145,9 +2145,9 @@ export function createTitanRig(): TitanRig {
       upperBody.rotation.x = 0.12;
       upperBody.rotation.y =
         attackAction === 'punchR'
-          ? punchWind * 0.36 - punchSnap * 0.48
+          ? -punchWind * 0.36 + punchSnap * 0.48
           : attackAction === 'punchL'
-            ? -punchWind * 0.36 + punchSnap * 0.48
+            ? punchWind * 0.36 - punchSnap * 0.48
             : moving
               ? -pull * (twoArms ? 0.16 : 0.24)
               : 0;
@@ -2317,22 +2317,22 @@ export function createTitanRig(): TitanRig {
     const kickLean = (isKickL || isKickR) ? kickSnap * 0.36 - kickWind * 0.14 : 0;
     const punchTwist =
       attackAction === 'punchR'
-        ? pCoil * 0.92 - pDrive * 1.02
+        ? -pCoil * 0.85 + pDrive * 0.92
         : attackAction === 'punchL'
-          ? -pCoil * 0.92 + pDrive * 1.02
+          ? pCoil * 0.85 - pDrive * 0.92
           : 0;
     const punchTorsoLean = isPunchAction ? pCoil * 0.14 - pDrive * 0.36 : 0;
     const throwTwist =
       attackAction === 'throwR'
-        ? throwWind * 0.56 - throwWhip * 0.64
+        ? -throwWind * 0.56 + throwWhip * 0.64
         : attackAction === 'throwL'
-          ? -throwWind * 0.56 + throwWhip * 0.64
+          ? throwWind * 0.56 - throwWhip * 0.64
           : 0;
     const grabTwist =
       attackAction === 'grabL'
-        ? grabReach * 0.32
+        ? -grabReach * 0.32
         : attackAction === 'grabR'
-          ? -grabReach * 0.32
+          ? grabReach * 0.32
           : 0;
     const grabLean = -grabReach * 0.82;
 
@@ -2359,7 +2359,7 @@ export function createTitanRig(): TitanRig {
       punchTwist +
       throwTwist +
       grabTwist +
-      (isKickL ? kickSnap * 0.34 - kickWind * 0.16 : 0) -
+      (isKickL ? kickWind * 0.16 - kickSnap * 0.34 : 0) +
       (isKickR ? kickSnap * 0.34 - kickWind * 0.16 : 0) +
       (moving ? -sw * (0.14 + sprintBlend * 0.06) : 0);
 

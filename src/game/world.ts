@@ -1169,20 +1169,25 @@ export function buildWorld(_textures: TextureSet): WorldBuildResult {
   }
 
   // ── Authentic Weathered Stone Towers (Human mode ONLY — hidden in Shifter mode!) ──
+  const towerShaftMatByTint = new Map<string, THREE.MeshLambertMaterial>();
 
   for (const spec of BLOCK_SPECS) {
     const towerGrp = new THREE.Group();
     towerGrp.position.set(spec.x, 0, spec.z);
     towersGroup.add(towerGrp);
 
-    // Main masonry shaft (layer 1 grapple target!)
+    // Main masonry shaft (layer 1 grapple target!) — share material by tint color
     const shaftGeo = new THREE.BoxGeometry(spec.w, spec.h, spec.d);
     geometries.push(shaftGeo);
-    const shaftMat = new THREE.MeshLambertMaterial({
-      color: spec.tint,
-      map: stoneTex,
-    });
-    materials.push(shaftMat);
+    let shaftMat = towerShaftMatByTint.get(spec.tint);
+    if (!shaftMat) {
+      shaftMat = new THREE.MeshLambertMaterial({
+        color: spec.tint,
+        map: stoneTex,
+      });
+      towerShaftMatByTint.set(spec.tint, shaftMat);
+      materials.push(shaftMat);
+    }
     const shaft = new THREE.Mesh(shaftGeo, shaftMat);
     shaft.position.set(0, spec.h * 0.5, 0);
     shaft.layers.enable(1);
@@ -1259,6 +1264,18 @@ export function buildWorld(_textures: TextureSet): WorldBuildResult {
       height: spec.h,
     });
   }
+
+  // Freeze static world matrices so Three.js skips recalculating ~350 static transforms every frame!
+  group.updateMatrixWorld(true);
+  const freezeSubtree = (obj: THREE.Object3D) => {
+    if (obj === dummyPivot) return;
+    obj.matrixAutoUpdate = false;
+    obj.updateMatrix();
+    for (let i = 0; i < obj.children.length; i++) {
+      freezeSubtree(obj.children[i]);
+    }
+  };
+  freezeSubtree(group);
 
   return {
     group,

@@ -1,6 +1,7 @@
 export type GrappleMode = 'hold' | 'toggle';
 export type WeaponMode = 'swords' | 'spears';
 export type CharacterRole = 'human' | 'shifter';
+export type TitanType = 'attack' | 'female';
 export type CameraViewMode = 'third' | 'first' | 'inside';
 export type TitanCombatMode = 'combat' | 'grab';
 export type GrabArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
@@ -33,6 +34,8 @@ export type TitanPhase =
   | 'emerging'
   | 'cooldown';
 
+export type GraphicsPreset = 'potato' | 'low' | 'medium' | 'high' | 'ultra';
+
 export interface OdmTuning {
   /** Maximum grapple hook firing range in meters */
   maxRange: number;
@@ -52,7 +55,83 @@ export interface OdmTuning {
   autoReel: boolean;
   /** Enable procedural Web Audio sound effects */
   soundEnabled: boolean;
+  /** Master audio volume (0..1) */
+  masterVolume: number;
+  /** Overall graphics quality preset */
+  graphicsPreset: GraphicsPreset;
+  /** WebGL pixel ratio multiplier (0.5..1.5) */
+  resolutionScale: number;
+  /** Particle & steam spawn density / active cap (0.15..1.0) */
+  particleDensity: number;
+  /** Camera far plane & fog draw distance in meters (260..2600) */
+  drawDistance: number;
+  /** Camera vertical field of view in degrees (55..90) */
+  fov: number;
+  /** Target frame-rate cap (0 = unlimited, 30, 60, 120) */
+  fpsCap: number;
+  /** Show compact numeric FPS counter when enabled */
+  showFps: boolean;
+  /** Enable RoomEnvironment PBR IBL reflection map */
+  envReflections: boolean;
+  /** Throttle pose animation updates for distant Mindless Titans */
+  titanAnimLod: boolean;
+  /** Maximum simultaneous Titans allowed in the arena */
+  titanLimit: number;
 }
+
+export const GRAPHICS_PRESET_CONFIGS: Record<
+  GraphicsPreset,
+  Pick<
+    OdmTuning,
+    'resolutionScale' | 'particleDensity' | 'drawDistance' | 'envReflections' | 'titanAnimLod' | 'fpsCap'
+  > & { anisotropy: number }
+> = {
+  potato: {
+    resolutionScale: 0.65,
+    particleDensity: 0.25,
+    drawDistance: 420,
+    envReflections: false,
+    titanAnimLod: true,
+    fpsCap: 60,
+    anisotropy: 1,
+  },
+  low: {
+    resolutionScale: 0.8,
+    particleDensity: 0.45,
+    drawDistance: 720,
+    envReflections: false,
+    titanAnimLod: true,
+    fpsCap: 60,
+    anisotropy: 2,
+  },
+  medium: {
+    resolutionScale: 1.0,
+    particleDensity: 0.72,
+    drawDistance: 1200,
+    envReflections: true,
+    titanAnimLod: true,
+    fpsCap: 0,
+    anisotropy: 4,
+  },
+  high: {
+    resolutionScale: 1.25,
+    particleDensity: 0.9,
+    drawDistance: 1900,
+    envReflections: true,
+    titanAnimLod: true,
+    fpsCap: 0,
+    anisotropy: 6,
+  },
+  ultra: {
+    resolutionScale: 1.5,
+    particleDensity: 1.0,
+    drawDistance: 2600,
+    envReflections: true,
+    titanAnimLod: false,
+    fpsCap: 0,
+    anisotropy: 8,
+  },
+};
 
 export const DEFAULT_ODM_TUNING: OdmTuning = {
   maxRange: 280,
@@ -64,6 +143,17 @@ export const DEFAULT_ODM_TUNING: OdmTuning = {
   grappleMode: 'hold',
   autoReel: true,
   soundEnabled: true,
+  masterVolume: 0.85,
+  graphicsPreset: 'medium',
+  resolutionScale: 1.0,
+  particleDensity: 0.72,
+  drawDistance: 1200,
+  fov: 68,
+  fpsCap: 0,
+  showFps: false,
+  envReflections: true,
+  titanAnimLod: true,
+  titanLimit: 120,
 };
 
 export interface TowerCollider {
@@ -118,9 +208,11 @@ export type TitanPartsMap = Record<TitanPartKey, BodyPartStatus>;
 export interface HudSnapshot {
   started: boolean;
   role: CharacterRole;
+  titanType: TitanType;
   camViewMode: CameraViewMode;
   titanPhase: TitanPhase;
-  titanHp: number; // 0..100
+  titanHp: number; // 0..titanMaxHp (Attack: 10000, Female: 8000)
+  titanMaxHp: number;
   titanCooldown: number; // seconds left in 20s recovery window
   titanRegenerating: boolean;
   titanFreeFalling: boolean;
@@ -227,4 +319,5 @@ export interface HudSnapshot {
   playerGrabIsMindless: boolean;
   playerGrabTimeLeft: number;
   playerGrabTimeLimit: number;
+  fps: number;
 }

@@ -112,6 +112,7 @@ export interface ScoutRig {
       lowerTorso?: boolean;
     };
     shifterMarksOpacity?: number;
+    shifterMarksStyle?: 'attack' | 'female';
     biteProgress?: number; // 0..1 raises hand to mouth to bite
     regenProgress?: {
       leftArm?: number;
@@ -460,6 +461,52 @@ function makeShifterFaceMarksTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Annie Leonhart / Female Titan human shifter marks matching image_97693904.png:
+ *  ONLY the neat curved rows of small rounded-rectangular/blocky reddish-brown marks under BOTH eyes!
+ *  (No chin smear, no cheek slash, no jawline/neck band.) */
+function makeFemaleShifterFaceMarksTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 256);
+
+  const drawUnderEyeRow = (side: -1 | 1) => {
+    const eyeX = 128 + side * 52;
+    const eyeY = 122;
+
+    // 6 clean neat chunky vertical rectangular dashes fanning gently beneath each eye
+    const marks = [
+      { ox: -25, oy: 12, w: 5.5, h: 15, rot: -0.32 },
+      { ox: -15, oy: 17, w: 6.2, h: 19, rot: -0.2 },
+      { ox: -5, oy: 19, w: 6.6, h: 21, rot: -0.08 },
+      { ox: 5, oy: 19, w: 6.6, h: 21, rot: 0.08 },
+      { ox: 15, oy: 17, w: 6.2, h: 19, rot: 0.2 },
+      { ox: 25, oy: 12, w: 5.5, h: 15, rot: 0.32 },
+    ];
+    for (const m of marks) {
+      ctx.save();
+      ctx.translate(eyeX + m.ox * side, eyeY + m.oy);
+      ctx.rotate(m.rot * side);
+      ctx.fillStyle = 'rgba(118, 42, 36, 0.34)';
+      ctx.beginPath();
+      ctx.roundRect(-m.w * 0.62, -m.h * 0.56, m.w * 1.24, m.h * 1.12, 2.2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(92, 28, 24, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(-m.w * 0.5, -m.h * 0.5, m.w, m.h, 1.6);
+      ctx.fill();
+      ctx.restore();
+    }
+  };
+
+  drawUnderEyeRow(-1);
+  drawUnderEyeRow(1);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Tall Roblox-proportioned Scout with:
  * - Square blank head (NO face!) + sleek blocky dark hair + toggleable Shifter facial marks
@@ -489,6 +536,7 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   const croppedFrontTex = makeCroppedShirtTexture(false);
   const croppedBackTex = makeCroppedShirtTexture(true);
   const shifterMarksTex = makeShifterFaceMarksTexture();
+  const femaleShifterMarksTex = makeFemaleShifterFaceMarksTexture();
   const gripTex = makeGripTexture();
   localTex.push(
     frontTex,
@@ -498,6 +546,7 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     croppedFrontTex,
     croppedBackTex,
     shifterMarksTex,
+    femaleShifterMarksTex,
     gripTex
   );
   const gripMat = trackMat(new THREE.MeshLambertMaterial({ map: gripTex }));
@@ -1493,6 +1542,7 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     clothesTorn = false,
     tornParts,
     shifterMarksOpacity = 0,
+    shifterMarksStyle = 'attack',
     biteProgress = 0,
     regenProgress,
     pilotMode = 'none',
@@ -1568,8 +1618,13 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     rightLegObj.s2.visible = !legRTorn;
     rightLegObj.boxerLeg.visible = legRTorn;
 
-    // Titan Shifter face marks (Eren-style red streaks under eyes & brows)
+    // Titan Shifter face marks (Eren-style streaks OR Annie-style under-eye/chin ticks!)
     const mo = THREE.MathUtils.clamp(shifterMarksOpacity, 0, 1);
+    const targetMarksTex = shifterMarksStyle === 'female' ? femaleShifterMarksTex : shifterMarksTex;
+    if (shifterMarksMat.map !== targetMarksTex) {
+      shifterMarksMat.map = targetMarksTex;
+      shifterMarksMat.needsUpdate = true;
+    }
     marksPlane.visible = hasUpperTorso && hasHead && mo > 0.01;
     shifterMarksMat.opacity = mo;
 

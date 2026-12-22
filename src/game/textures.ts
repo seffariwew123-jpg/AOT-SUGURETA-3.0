@@ -21,6 +21,7 @@ export interface TextureSet {
   metalColor: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   skyEquirect: THREE.CanvasTexture;
+  setAnisotropy: (level: number) => void;
   dispose: () => void;
 }
 
@@ -364,6 +365,20 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Texture
   const contactShadow = createContactShadowTexture();
   const skyEquirect = createSkyEquirectTexture(anisotropy);
 
+  const allFilteredTex = [
+    grass.color,
+    grass.bump,
+    stone.color,
+    stone.bump,
+    roof.color,
+    roof.bump,
+    wood.color,
+    wood.bump,
+    metalColor,
+    skyEquirect,
+  ];
+  const maxHardwareAniso = Math.max(1, renderer.capabilities.getMaxAnisotropy());
+
   return {
     grassColor: grass.color,
     grassBump: grass.bump,
@@ -376,6 +391,16 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Texture
     metalColor,
     contactShadow,
     skyEquirect,
+    setAnisotropy: (level: number) => {
+      const clamped = Math.max(1, Math.min(maxHardwareAniso, Math.round(level)));
+      for (let i = 0; i < allFilteredTex.length; i++) {
+        const tex = allFilteredTex[i];
+        if (tex.anisotropy !== clamped) {
+          tex.anisotropy = clamped;
+          tex.needsUpdate = true;
+        }
+      }
+    },
     dispose: () => {
       grass.color.dispose();
       grass.bump.dispose();

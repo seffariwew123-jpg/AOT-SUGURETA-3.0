@@ -10,6 +10,10 @@ const _segEnd = new THREE.Vector3();
 const _tangent = new THREE.Vector3();
 const _side = new THREE.Vector3();
 const _viewDir = new THREE.Vector3();
+const _tmpTop = new THREE.Vector3();
+const _tmpBot = new THREE.Vector3();
+const _tmpForkA = new THREE.Vector3();
+const _tmpForkB = new THREE.Vector3();
 
 interface Bolt {
   age: number;
@@ -461,6 +465,9 @@ export class TitanLightningSystem {
   }
 
   public update(dt: number, camPos: THREE.Vector3) {
+    if (!this.pillarActive && this.pillarIntensity <= 0.005 && this.bolts.length === 0) {
+      return;
+    }
     this.time += dt;
 
     // Continuous animated golden thunder pillar + periodic re-strikes!
@@ -468,17 +475,17 @@ export class TitanLightningSystem {
       this.pillarArcTimer -= dt;
       if (this.pillarArcTimer <= 0) {
         this.pillarArcTimer = 0.14;
-        const top = new THREE.Vector3(
+        _tmpTop.set(
           this.pillarTarget.x + (Math.random() - 0.5) * 18,
           this.pillarTarget.y + this.pillarHeight,
           this.pillarTarget.z + (Math.random() - 0.5) * 18
         );
-        const bot = new THREE.Vector3(
+        _tmpBot.set(
           this.pillarTarget.x + (Math.random() - 0.5) * 7,
           this.pillarTarget.y + 0.5,
           this.pillarTarget.z + (Math.random() - 0.5) * 7
         );
-        this.spawnArc(top, bot, {
+        this.spawnArc(_tmpTop, _tmpBot, {
           width: 4.4 + Math.random() * 2.8,
           jitter: 12.5,
           segments: 18,
@@ -490,23 +497,25 @@ export class TitanLightningSystem {
         // Spiraling ground crawl fork
         const ang = Math.random() * Math.PI * 2;
         const dist = 14 + Math.random() * 26;
-        this.spawnArc(
-          new THREE.Vector3(this.pillarTarget.x, this.pillarTarget.y + 1.2 + Math.random() * 14, this.pillarTarget.z),
-          new THREE.Vector3(
-            this.pillarTarget.x + Math.cos(ang) * dist,
-            this.pillarTarget.y + 0.3 + Math.random() * 6,
-            this.pillarTarget.z + Math.sin(ang) * dist
-          ),
-          {
-            width: 1.05,
-            jitter: 3.2,
-            segments: 8,
-            branches: 1,
-            life: 0.18,
-            colorGlow: '#ffcb47',
-            isSkyPillar: true,
-          }
+        _tmpForkA.set(
+          this.pillarTarget.x,
+          this.pillarTarget.y + 1.2 + Math.random() * 14,
+          this.pillarTarget.z
         );
+        _tmpForkB.set(
+          this.pillarTarget.x + Math.cos(ang) * dist,
+          this.pillarTarget.y + 0.3 + Math.random() * 6,
+          this.pillarTarget.z + Math.sin(ang) * dist
+        );
+        this.spawnArc(_tmpForkA, _tmpForkB, {
+          width: 1.05,
+          jitter: 3.2,
+          segments: 8,
+          branches: 1,
+          life: 0.18,
+          colorGlow: '#ffcb47',
+          isSkyPillar: true,
+        });
       }
     } else if (this.pillarIntensity > 0.005) {
       this.pillarIntensity = Math.max(0, this.pillarIntensity - dt * 2.1);

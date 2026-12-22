@@ -52,13 +52,30 @@ export class OdmAudio {
   private slideGain: GainNode | null = null;
   private slideMetalGain: GainNode | null = null;
 
+  private masterGain: GainNode | null = null;
+  private masterVolume = 0.85;
   private enabled = true;
   private initialized = false;
 
+  private get out(): AudioNode {
+    return this.masterGain ?? this.ctx!.destination;
+  }
+
   setEnabled(enabled: boolean) {
     this.enabled = enabled;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(enabled ? this.masterVolume : 0, this.ctx.currentTime, 0.02);
+    }
     if (!enabled && this.ctx) {
       this.silenceAll();
+    }
+  }
+
+  setVolume(volume: number) {
+    const v = Math.max(0, Math.min(1, volume));
+    this.masterVolume = v;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.enabled ? v : 0, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -91,6 +108,9 @@ export class OdmAudio {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.initialized = true;
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.enabled ? this.masterVolume : 0;
+      this.masterGain.connect(this.ctx.destination);
 
       const sr = this.ctx.sampleRate;
       const len = sr * 2;
@@ -144,7 +164,7 @@ export class OdmAudio {
       this.gasGain.gain.value = 0;
       gasSrc.connect(gasBp);
       gasBp.connect(this.gasGain);
-      this.gasGain.connect(this.ctx.destination);
+      this.gasGain.connect(this.out);
       gasSrc.start();
 
       // 2. Subtle warm turbine bed under gas boost
@@ -159,7 +179,7 @@ export class OdmAudio {
       this.gasLowGain.gain.value = 0;
       gasLowSrc.connect(gasLp);
       gasLp.connect(this.gasLowGain);
-      this.gasLowGain.connect(this.ctx.destination);
+      this.gasLowGain.connect(this.out);
       gasLowSrc.start();
 
       // 3. Soft high-speed wind rush (ONLY audible at genuinely high speed!)
@@ -174,7 +194,7 @@ export class OdmAudio {
       this.windGain.gain.value = 0;
       windSrc.connect(this.windFilter);
       this.windFilter.connect(this.windGain);
-      this.windGain.connect(this.ctx.destination);
+      this.windGain.connect(this.out);
       windSrc.start();
 
       // 4. Dedicated FreeFall dive air rush (louder/sharper tucked, quieter/softer open!)
@@ -189,7 +209,7 @@ export class OdmAudio {
       this.fallGain.gain.value = 0;
       fallSrc.connect(this.fallFilter);
       this.fallFilter.connect(this.fallGain);
-      this.fallGain.connect(this.ctx.destination);
+      this.fallGain.connect(this.out);
       fallSrc.start();
 
       // 5A. Continuous BRAIDED STEEL WIRE flying OUT (metallic hiss + ratchet modulation + wire whine)
@@ -231,7 +251,7 @@ export class OdmAudio {
       this.wireOutGain.gain.value = 0;
       wireOutSum.connect(wireOutAm);
       wireOutAm.connect(this.wireOutGain);
-      this.wireOutGain.connect(this.ctx.destination);
+      this.wireOutGain.connect(this.out);
       wireOutSrc.start();
 
       // Metallic singing steel-wire harmonic while firing out
@@ -246,7 +266,7 @@ export class OdmAudio {
       this.wireOutToneGain.gain.value = 0;
       wireOutTone.connect(wireOutToneFilter);
       wireOutToneFilter.connect(this.wireOutToneGain);
-      this.wireOutToneGain.connect(this.ctx.destination);
+      this.wireOutToneGain.connect(this.out);
       wireOutTone.start();
 
       // 5B. Continuous BRAIDED STEEL WIRE REELING/PULLING (same metallic steel wire timbre, faster & speed-scaled!)
@@ -288,7 +308,7 @@ export class OdmAudio {
       this.wireReelGain.gain.value = 0;
       wireReelSum.connect(wireReelAm);
       wireReelAm.connect(this.wireReelGain);
-      this.wireReelGain.connect(this.ctx.destination);
+      this.wireReelGain.connect(this.out);
       wireReelSrc.start();
 
       // Speed-scaled metallic steel-wire singing overtone while reeling
@@ -303,7 +323,7 @@ export class OdmAudio {
       this.wireReelToneGain.gain.value = 0;
       this.wireReelToneOsc.connect(wireReelToneFilter);
       wireReelToneFilter.connect(this.wireReelToneGain);
-      this.wireReelToneGain.connect(this.ctx.destination);
+      this.wireReelToneGain.connect(this.out);
       this.wireReelToneOsc.start();
 
       // 6. Layered ground slide foley: gritty friction + subtle metallic boot skim
@@ -318,7 +338,7 @@ export class OdmAudio {
       this.slideGain.gain.value = 0;
       slideSrc.connect(slideBp);
       slideBp.connect(this.slideGain);
-      this.slideGain.connect(this.ctx.destination);
+      this.slideGain.connect(this.out);
       slideSrc.start();
 
       const slideMetalSrc = this.ctx.createBufferSource();
@@ -332,7 +352,7 @@ export class OdmAudio {
       this.slideMetalGain.gain.value = 0;
       slideMetalSrc.connect(slideMetalBp);
       slideMetalBp.connect(this.slideMetalGain);
-      this.slideMetalGain.connect(this.ctx.destination);
+      this.slideMetalGain.connect(this.out);
       slideMetalSrc.start();
     } catch {
       // Ignore in headless environments
@@ -436,7 +456,7 @@ export class OdmAudio {
       g.gain.exponentialRampToValueAtTime(0.001, time + decay);
       src.connect(bp);
       bp.connect(g);
-      g.connect(this.ctx.destination);
+      g.connect(this.out);
       src.start(time);
       src.stop(time + decay + 0.01);
     }
@@ -464,7 +484,7 @@ export class OdmAudio {
     ag.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
     air.connect(af);
     af.connect(ag);
-    ag.connect(this.ctx.destination);
+    ag.connect(this.out);
     air.start(t);
     air.stop(t + 0.09);
   }
@@ -485,7 +505,7 @@ export class OdmAudio {
     lg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
     thud.connect(lf);
     lf.connect(lg);
-    lg.connect(this.ctx.destination);
+    lg.connect(this.out);
     thud.start(t);
     thud.stop(t + 0.1);
 
@@ -512,7 +532,7 @@ export class OdmAudio {
     zg.gain.exponentialRampToValueAtTime(0.001, t + 0.078);
     zipBack.connect(zf);
     zf.connect(zg);
-    zg.connect(this.ctx.destination);
+    zg.connect(this.out);
     zipBack.start(t);
     zipBack.stop(t + 0.085);
 
@@ -534,7 +554,7 @@ export class OdmAudio {
     sg.gain.setValueAtTime(0.28, t);
     sg.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
     sub.connect(sg);
-    sg.connect(this.ctx.destination);
+    sg.connect(this.out);
     sub.start(t);
     sub.stop(t + 0.24);
 
@@ -552,7 +572,7 @@ export class OdmAudio {
     jg.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
     jet.connect(jf);
     jf.connect(jg);
-    jg.connect(this.ctx.destination);
+    jg.connect(this.out);
     jet.start(t);
     jet.stop(t + 0.31);
 
@@ -578,7 +598,7 @@ export class OdmAudio {
     pg.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
     punch.connect(pf);
     pf.connect(pg);
-    pg.connect(this.ctx.destination);
+    pg.connect(this.out);
     punch.start(t);
     punch.stop(t + 0.2);
 
@@ -594,7 +614,7 @@ export class OdmAudio {
     hg.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
     hiss.connect(hf);
     hf.connect(hg);
-    hg.connect(this.ctx.destination);
+    hg.connect(this.out);
     hiss.start(t);
     hiss.stop(t + 0.17);
   }
@@ -615,7 +635,7 @@ export class OdmAudio {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
     src.connect(f);
     f.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     src.start(t);
     src.stop(t + 0.07);
   }
@@ -634,7 +654,7 @@ export class OdmAudio {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
     src.connect(f);
     f.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     src.start(t);
     src.stop(t + 0.14);
   }
@@ -659,7 +679,7 @@ export class OdmAudio {
     ag.gain.exponentialRampToValueAtTime(0.001, t + dur);
     air.connect(af);
     af.connect(ag);
-    ag.connect(this.ctx.destination);
+    ag.connect(this.out);
     air.start(t);
     air.stop(t + dur + 0.01);
 
@@ -686,7 +706,7 @@ export class OdmAudio {
       g.gain.exponentialRampToValueAtTime(0.001, st + 0.18);
       src.connect(f);
       f.connect(g);
-      g.connect(this.ctx.destination);
+      g.connect(this.out);
       src.start(st);
       src.stop(st + 0.19);
       this.playMetallicRing(st, 1900 + i * 80, 3100, 4.8, 0.032, 0.075);
@@ -708,7 +728,7 @@ export class OdmAudio {
     lg.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
     thud.connect(lf);
     lf.connect(lg);
-    lg.connect(this.ctx.destination);
+    lg.connect(this.out);
     thud.start(t);
     thud.stop(t + 0.11);
 
@@ -732,7 +752,7 @@ export class OdmAudio {
     cg.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
     crack.connect(cf);
     cf.connect(cg);
-    cg.connect(this.ctx.destination);
+    cg.connect(this.out);
     crack.start(t);
     crack.stop(t + 0.065);
 
@@ -757,7 +777,7 @@ export class OdmAudio {
     sg.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
     slide.connect(sf);
     sf.connect(sg);
-    sg.connect(this.ctx.destination);
+    sg.connect(this.out);
     slide.start(t);
     slide.stop(t + 0.21);
 
@@ -812,7 +832,7 @@ export class OdmAudio {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
     flick.connect(bp);
     bp.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     flick.start(t);
     flick.stop(t + 0.19);
   }
@@ -1001,7 +1021,7 @@ export class OdmAudio {
     const g = this.ctx.createGain();
     g.gain.value = 0.29;
     src.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     src.start(t);
   }
 
@@ -1015,7 +1035,7 @@ export class OdmAudio {
     const g = this.ctx.createGain();
     g.gain.value = 0.34;
     src.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     src.start(t);
   }
 
@@ -1033,7 +1053,7 @@ export class OdmAudio {
     lg.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
     th.connect(lp);
     lp.connect(lg);
-    lg.connect(this.ctx.destination);
+    lg.connect(this.out);
     th.start(t);
     th.stop(t + 0.14);
 
@@ -1050,7 +1070,7 @@ export class OdmAudio {
     const g = this.ctx.createGain();
     g.gain.value = 0.39;
     src.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     src.start(t);
   }
 
@@ -1071,7 +1091,7 @@ export class OdmAudio {
     bg.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
     bite.connect(bf);
     bf.connect(bg);
-    bg.connect(this.ctx.destination);
+    bg.connect(this.out);
     bite.start(t);
     bite.stop(t + 0.12);
 
@@ -1085,7 +1105,7 @@ export class OdmAudio {
     cg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
     crunch.connect(cf);
     cf.connect(cg);
-    cg.connect(this.ctx.destination);
+    cg.connect(this.out);
     crunch.start(t);
     crunch.stop(t + 0.1);
   }
@@ -1189,7 +1209,7 @@ export class OdmAudio {
       src.connect(hp);
       hp.connect(bp);
       bp.connect(g);
-      g.connect(this.ctx.destination);
+      g.connect(this.out);
       src.start(t + off);
       src.stop(t + off + 0.06);
     }
@@ -1207,7 +1227,7 @@ export class OdmAudio {
       pg.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
       pop.connect(lp);
       lp.connect(pg);
-      pg.connect(this.ctx.destination);
+      pg.connect(this.out);
       pop.start(t);
       pop.stop(t + 0.1);
     }
@@ -1223,7 +1243,7 @@ export class OdmAudio {
     const g = this.ctx.createGain();
     g.gain.value = 0.62;
     src.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     src.start(t);
   }
 
@@ -1244,7 +1264,7 @@ export class OdmAudio {
     rg.gain.exponentialRampToValueAtTime(0.001, t + 2.7);
     rumble.connect(rf);
     rf.connect(rg);
-    rg.connect(this.ctx.destination);
+    rg.connect(this.out);
     rumble.start(t);
     rumble.stop(t + 2.75);
 
@@ -1261,7 +1281,7 @@ export class OdmAudio {
     hg.gain.exponentialRampToValueAtTime(0.001, t + 2.6);
     hiss.connect(hf);
     hf.connect(hg);
-    hg.connect(this.ctx.destination);
+    hg.connect(this.out);
     hiss.start(t);
     hiss.stop(t + 2.65);
   }
@@ -1306,16 +1326,18 @@ export class OdmAudio {
 
       osc.connect(bp);
       bp.connect(g);
-      g.connect(this.ctx.destination);
+      g.connect(this.out);
       osc.start(t);
       vib.start(t);
       osc.stop(t + dur + 0.06);
       vib.stop(t + dur + 0.06);
     }
 
-    // Raw roaring air blast texture sustained across full 2.25s
+    // Raw roaring air blast texture sustained across full roar duration
+    // (pinkBuf is 2s long, so loop it so it doesn't abruptly cut off mid-roar!)
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.pinkBuf;
+    noise.loop = true;
     const nf = this.ctx.createBiquadFilter();
     nf.type = 'bandpass';
     nf.frequency.setValueAtTime(640, t);
@@ -1330,24 +1352,137 @@ export class OdmAudio {
     ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
     noise.connect(nf);
     nf.connect(ng);
-    ng.connect(this.ctx.destination);
+    ng.connect(this.out);
     noise.start(t);
     noise.stop(t + dur + 0.06);
 
-    // Distant deep sub echo tail
+    // Distant deep sub echo tail (brownBuf is 2s long, so loop it to fade cleanly with the roar!)
     const echo = this.ctx.createBufferSource();
     echo.buffer = this.brownBuf;
+    echo.loop = true;
     const ef = this.ctx.createBiquadFilter();
     ef.type = 'lowpass';
     ef.frequency.value = 260;
     const eg = this.ctx.createGain();
-    eg.gain.setValueAtTime(0.001, t + 0.25);
-    eg.gain.linearRampToValueAtTime(0.22, t + 0.7);
+    eg.gain.setValueAtTime(0.001, t + 0.2);
+    eg.gain.linearRampToValueAtTime(0.22, t + 0.65);
+    eg.gain.linearRampToValueAtTime(0.16, t + holdEnd);
+    eg.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.45);
+    echo.connect(ef);
+    ef.connect(eg);
+    eg.connect(this.out);
+    echo.start(t + 0.2);
+    echo.stop(t + dur + 0.5);
+  }
+
+  /** Piercing, ferocious beastly feminine scream/roar for the Female Titan */
+  playFemaleTitanRoar(dur = 2.45) {
+    if (!this.enabled || !this.ctx || !this.pinkBuf || !this.brownBuf) return;
+    const t = this.ctx.currentTime;
+    const holdEnd = dur * 0.64;
+
+    // 1. High shrieking vocal cords (distinctly feminine pitch register + monstrous harmonic rasp)
+    const voices = [
+      { f0: 215, peak: 495, end: 235, type: 'sawtooth' as OscillatorType, gain: 0.19, q: 2.8, bp0: 620, bpPeak: 1920, bpEnd: 680 },
+      { f0: 222, peak: 512, end: 242, type: 'sawtooth' as OscillatorType, gain: 0.15, q: 3.1, bp0: 780, bpPeak: 2350, bpEnd: 790 },
+      { f0: 430, peak: 980, end: 410, type: 'sawtooth' as OscillatorType, gain: 0.12, q: 3.4, bp0: 1120, bpPeak: 2950, bpEnd: 920 },
+      { f0: 645, peak: 1380, end: 590, type: 'triangle' as OscillatorType, gain: 0.08, q: 3.6, bp0: 1650, bpPeak: 3400, bpEnd: 1200 },
+      // Monstrous sub-throat growl underneath so it sounds savage & gigantic, not human
+      { f0: 108, peak: 198, end: 88, type: 'sawtooth' as OscillatorType, gain: 0.16, q: 1.8, bp0: 280, bpPeak: 720, bpEnd: 220 },
+    ];
+
+    for (const v of voices) {
+      const osc = this.ctx.createOscillator();
+      osc.type = v.type;
+      osc.frequency.setValueAtTime(v.f0, t);
+      osc.frequency.exponentialRampToValueAtTime(v.peak, t + 0.24);
+      osc.frequency.linearRampToValueAtTime(v.peak * 0.9, t + holdEnd);
+      osc.frequency.exponentialRampToValueAtTime(v.end, t + dur);
+
+      // Fast feral scream vibrato / throat flutter
+      const vib = this.ctx.createOscillator();
+      vib.type = 'sine';
+      vib.frequency.value = 24 + Math.random() * 11;
+      const vibG = this.ctx.createGain();
+      vibG.gain.value = v.f0 * 0.075;
+      vib.connect(vibG);
+      vibG.connect(osc.frequency);
+
+      // Harsh vocal distortion rasp via soft FM
+      const rasp = this.ctx.createOscillator();
+      rasp.type = 'triangle';
+      rasp.frequency.value = 58 + Math.random() * 24;
+      const raspG = this.ctx.createGain();
+      raspG.gain.value = v.f0 * 0.09;
+      rasp.connect(raspG);
+      raspG.connect(osc.frequency);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(v.bp0, t);
+      bp.frequency.exponentialRampToValueAtTime(v.bpPeak, t + 0.26);
+      bp.frequency.linearRampToValueAtTime(v.bpPeak * 0.84, t + holdEnd);
+      bp.frequency.exponentialRampToValueAtTime(v.bpEnd, t + dur);
+      bp.Q.value = v.q;
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(v.gain, t + 0.14);
+      g.gain.linearRampToValueAtTime(v.gain * 0.84, t + holdEnd);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.out);
+
+      osc.start(t);
+      vib.start(t);
+      rasp.start(t);
+      osc.stop(t + dur + 0.06);
+      vib.stop(t + dur + 0.06);
+      rasp.stop(t + dur + 0.06);
+    }
+
+    // 2. Shrill high-register tearing breath / shriek texture (looped so it never cuts early!)
+    const shriekNoise = this.ctx.createBufferSource();
+    shriekNoise.buffer = this.pinkBuf;
+    shriekNoise.loop = true;
+    const snf = this.ctx.createBiquadFilter();
+    snf.type = 'bandpass';
+    snf.frequency.setValueAtTime(1250, t);
+    snf.frequency.exponentialRampToValueAtTime(2850, t + 0.26);
+    snf.frequency.linearRampToValueAtTime(2150, t + holdEnd);
+    snf.frequency.exponentialRampToValueAtTime(780, t + dur);
+    snf.Q.value = 1.4;
+    const sng = this.ctx.createGain();
+    sng.gain.setValueAtTime(0.001, t);
+    sng.gain.linearRampToValueAtTime(0.28, t + 0.15);
+    sng.gain.linearRampToValueAtTime(0.22, t + holdEnd);
+    sng.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    shriekNoise.connect(snf);
+    snf.connect(sng);
+    sng.connect(this.out);
+    shriekNoise.start(t);
+    shriekNoise.stop(t + dur + 0.06);
+
+    // 3. Reverberating cavernous roar echo tail (looped brown noise fading smoothly past roar end)
+    const echo = this.ctx.createBufferSource();
+    echo.buffer = this.brownBuf;
+    echo.loop = true;
+    const ef = this.ctx.createBiquadFilter();
+    ef.type = 'bandpass';
+    ef.frequency.setValueAtTime(520, t + 0.18);
+    ef.frequency.exponentialRampToValueAtTime(260, t + dur + 0.65);
+    ef.Q.value = 0.7;
+    const eg = this.ctx.createGain();
+    eg.gain.setValueAtTime(0.001, t + 0.18);
+    eg.gain.linearRampToValueAtTime(0.18, t + 0.55);
+    eg.gain.linearRampToValueAtTime(0.13, t + holdEnd);
     eg.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.65);
     echo.connect(ef);
     ef.connect(eg);
-    eg.connect(this.ctx.destination);
-    echo.start(t + 0.25);
+    eg.connect(this.out);
+    echo.start(t + 0.18);
     echo.stop(t + dur + 0.7);
   }
 
@@ -1365,7 +1500,7 @@ export class OdmAudio {
     sg.gain.setValueAtTime(v, t);
     sg.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
     sub.connect(sg);
-    sg.connect(this.ctx.destination);
+    sg.connect(this.out);
     sub.start(t);
     sub.stop(t + 0.4);
 
@@ -1379,7 +1514,7 @@ export class OdmAudio {
     tg.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
     thud.connect(lp);
     lp.connect(tg);
-    tg.connect(this.ctx.destination);
+    tg.connect(this.out);
     thud.start(t);
     thud.stop(t + 0.36);
   }
@@ -1401,7 +1536,7 @@ export class OdmAudio {
     g.gain.exponentialRampToValueAtTime(0.001, t + 1.5);
     steam.connect(f);
     f.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     steam.start(t);
     steam.stop(t + 1.55);
   }
@@ -1423,7 +1558,7 @@ export class OdmAudio {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
     rustle.connect(f);
     f.connect(g);
-    g.connect(this.ctx.destination);
+    g.connect(this.out);
     rustle.start(t);
     rustle.stop(t + 0.26);
     this.playMetallicRing(t + 0.14, 1750, 2600, 7.5, 0.055, 0.08);
