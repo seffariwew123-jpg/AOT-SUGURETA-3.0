@@ -34,8 +34,8 @@ function makeBoltShader(isCore: boolean): THREE.ShaderMaterial {
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 1 },
-      uColorCore: { value: new THREE.Color('#fffdf2') },
-      uColorGlow: { value: new THREE.Color(isCore ? '#ffdf6b' : '#f59e0b') },
+      uColorCore: { value: new THREE.Color('#fffef0') },
+      uColorGlow: { value: new THREE.Color(isCore ? '#ffe26a' : '#ffae00') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -53,18 +53,17 @@ function makeBoltShader(isCore: boolean): THREE.ShaderMaterial {
 
       void main() {
         float across = abs(vUv.x - 0.5) * 2.0;
-        float core = pow(max(0.0, 1.0 - across), ${isCore ? '2.4' : '1.4'});
-        float endFade = smoothstep(0.0, 0.06, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
-        float pulse = 0.78 + 0.22 * sin(vUv.y * 28.0 - uTime * 55.0);
-        float alpha = core * endFade * pulse * uOpacity;
-        vec3 col = mix(uColorGlow, uColorCore, pow(core, 1.8));
-        gl_FragColor = vec4(col * (1.25 + core * 0.85), alpha);
+        float core = pow(max(0.0, 1.0 - across), ${isCore ? '2.2' : '1.25'});
+        float endFade = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
+        float surge = 0.72 + 0.28 * sin(vUv.y * 34.0 - uTime * 75.0);
+        float alpha = core * endFade * surge * uOpacity;
+        vec3 col = mix(uColorGlow, uColorCore, pow(core, 1.7));
+        gl_FragColor = vec4(col * (1.45 + core * 1.15), alpha);
       }
     `,
   });
 }
 
-/** Build a smooth jagged polyline between two 3D points via midpoint displacement. */
 function buildJaggedPoints(
   from: THREE.Vector3,
   to: THREE.Vector3,
@@ -90,8 +89,7 @@ function buildJaggedPoints(
       const env = Math.sin(t * Math.PI);
       const sharp = (Math.random() - 0.5) * 2.0 * jitter * env;
       const side = (Math.random() - 0.5) * 2.0 * jitter * env;
-      // Add secondary high-frequency kink
-      const kink = (i % 2 === 0 ? 1 : -1) * jitter * 0.22 * env * Math.random();
+      const kink = (i % 2 === 0 ? 1 : -1) * jitter * 0.28 * env * Math.random();
       p.addScaledVector(_perp1, sharp + kink);
       p.addScaledVector(_perp2, side);
     }
@@ -100,7 +98,6 @@ function buildJaggedPoints(
   return pts;
 }
 
-/** Write a camera-facing tapered ribbon strip from polyline points directly into a BufferGeometry. */
 function writeRibbonGeometry(
   geo: THREE.BufferGeometry,
   pts: THREE.Vector3[],
@@ -171,18 +168,155 @@ function writeRibbonGeometry(
 }
 
 /**
- * Advanced multi-layer procedural AoT golden lightning system:
- * - Fractal midpoint-displacement jagged bolts with recursive secondary branches
- * - Dual-layer additive GLSL shaders (blinding white core + incandescent amber plasma halo)
- * - Live rapid re-jittering for authentic crackling electricity
+ * Advanced AoT Golden Lightning & Continuous Animated Sky Pillar System:
+ * - Sustained animated sky-to-player thunder pillar with glowing volumetric yellow sheath
+ * - Ground halo glow disc that blazes golden during the entire transformation
+ * - Rapid continuous re-striking jagged bolts + recursive branching arcs
  */
 export class TitanLightningSystem {
   public readonly group = new THREE.Group();
   private bolts: Bolt[] = [];
   private time = 0;
 
-  constructor(private readonly maxBolts = 64) {
+  // Sustained continuous animated golden sky beam & glow halo
+  private pillarOuter: THREE.Mesh;
+  private pillarCore: THREE.Mesh;
+  private pillarOuterMat: THREE.ShaderMaterial;
+  private pillarCoreMat: THREE.ShaderMaterial;
+  private groundGlow: THREE.Mesh;
+  private groundGlowMat: THREE.ShaderMaterial;
+  private pillarActive = false;
+  private pillarIntensity = 0;
+  private pillarTarget = new THREE.Vector3();
+  private pillarHeight = 290;
+  private pillarArcTimer = 0;
+  private pillarGeoOuter: THREE.CylinderGeometry;
+  private pillarGeoCore: THREE.CylinderGeometry;
+  private groundGlowGeo: THREE.CircleGeometry;
+
+  constructor(private readonly maxBolts = 84) {
     this.group.frustumCulled = false;
+
+    this.pillarGeoOuter = new THREE.CylinderGeometry(10.5, 16.5, 1, 20, 1, true);
+    this.pillarGeoOuter.translate(0, 0.5, 0);
+    this.pillarGeoCore = new THREE.CylinderGeometry(3.2, 5.2, 1, 16, 1, true);
+    this.pillarGeoCore.translate(0, 0.5, 0);
+
+    const makePillarMat = (isCore: boolean) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+          uColorLow: { value: new THREE.Color(isCore ? '#fffef0' : '#ffba08') },
+          uColorHigh: { value: new THREE.Color(isCore ? '#ffe169' : '#f59e0b') },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormal;
+          varying vec3 vViewPos;
+          void main() {
+            vUv = uv;
+            vNormal = normalize(normalMatrix * normal);
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mv.xyz;
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uIntensity;
+          uniform vec3 uColorLow;
+          uniform vec3 uColorHigh;
+          varying vec2 vUv;
+          varying vec3 vNormal;
+          varying vec3 vViewPos;
+
+          void main() {
+            vec3 n = normalize(vNormal);
+            vec3 v = normalize(vViewPos);
+            float rim = abs(dot(n, v));
+            float core = pow(rim, ${isCore ? '1.3' : '2.1'});
+            float flow = 0.65 + 0.35 * sin(vUv.y * 42.0 + uTime * 38.0) * sin(vUv.x * 22.0 - uTime * 18.0);
+            float strobe = 0.78 + 0.22 * sin(uTime * 68.0);
+            float vFade = smoothstep(1.0, 0.85, vUv.y);
+            float baseBoost = 1.0 + 0.85 * smoothstep(0.18, 0.0, vUv.y);
+            vec3 col = mix(uColorHigh, uColorLow, core * 0.85);
+            float alpha = core * flow * strobe * vFade * uIntensity * ${isCore ? '0.92' : '0.48'} * baseBoost;
+            gl_FragColor = vec4(col * (1.2 + core * 0.8), clamp(alpha, 0.0, 1.0));
+          }
+        `,
+      });
+
+    this.pillarOuterMat = makePillarMat(false);
+    this.pillarCoreMat = makePillarMat(true);
+    this.pillarOuter = new THREE.Mesh(this.pillarGeoOuter, this.pillarOuterMat);
+    this.pillarCore = new THREE.Mesh(this.pillarGeoCore, this.pillarCoreMat);
+    this.pillarOuter.visible = false;
+    this.pillarCore.visible = false;
+    this.pillarOuter.frustumCulled = false;
+    this.pillarCore.frustumCulled = false;
+    this.pillarOuter.renderOrder = 9;
+    this.pillarCore.renderOrder = 10;
+
+    this.groundGlowGeo = new THREE.CircleGeometry(34, 32);
+    this.groundGlowGeo.rotateX(-Math.PI / 2);
+    this.groundGlowMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uIntensity: { value: 0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uIntensity;
+        varying vec2 vUv;
+        void main() {
+          float d = length(vUv - vec2(0.5)) * 2.0;
+          float glow = pow(max(0.0, 1.0 - d), 1.9);
+          float ring = exp(-pow((d - (0.35 + 0.12 * sin(uTime * 18.0))) * 9.0, 2.0)) * 0.6;
+          vec3 col = mix(vec3(1.0, 0.68, 0.08), vec3(1.0, 0.98, 0.85), glow);
+          float a = (glow * 0.72 + ring) * uIntensity;
+          gl_FragColor = vec4(col * 1.4, clamp(a, 0.0, 1.0));
+        }
+      `,
+    });
+    this.groundGlow = new THREE.Mesh(this.groundGlowGeo, this.groundGlowMat);
+    this.groundGlow.visible = false;
+    this.groundGlow.renderOrder = 8;
+
+    this.group.add(this.groundGlow, this.pillarOuter, this.pillarCore);
+  }
+
+  /** Activate/drive continuous roaring golden thunder pillar until transformation completes! */
+  public setSkyPillar(active: boolean, target: THREE.Vector3, skyHeight = 290, intensity = 1.0) {
+    this.pillarActive = active;
+    this.pillarTarget.copy(target);
+    this.pillarHeight = skyHeight;
+    if (active) {
+      this.pillarIntensity = Math.min(1.2, Math.max(this.pillarIntensity, intensity));
+      this.pillarOuter.position.set(target.x, target.y, target.z);
+      this.pillarCore.position.set(target.x, target.y, target.z);
+      this.groundGlow.position.set(target.x, target.y + 0.08, target.z);
+      const pulse = 0.88 + 0.24 * Math.sin(this.time * 52);
+      this.pillarOuter.scale.set(pulse, skyHeight, pulse);
+      this.pillarCore.scale.set(0.9 + 0.3 * Math.sin(this.time * 74), skyHeight, 0.9 + 0.3 * Math.sin(this.time * 74));
+      this.pillarOuter.visible = true;
+      this.pillarCore.visible = true;
+      this.groundGlow.visible = true;
+    }
   }
 
   public spawnArc(
@@ -206,73 +340,69 @@ export class TitanLightningSystem {
     const isSkyPillar = options.isSkyPillar ?? false;
 
     const pts = buildJaggedPoints(from, to, segments, jitter);
-    this.pushBolt(pts, width, life, options.colorGlow ?? '#f59e0b', isSkyPillar);
+    this.pushBolt(pts, width, life, options.colorGlow ?? '#ffb703', isSkyPillar);
 
-    // Recursive branching forks off random intermediate vertices!
     for (let b = 0; b < branches; b++) {
       const idx = 1 + Math.floor(Math.random() * Math.max(1, pts.length - 3));
       const root = pts[idx];
       _segStart.copy(root);
-      const len = from.distanceTo(to) * (0.28 + Math.random() * 0.36);
+      const len = from.distanceTo(to) * (0.28 + Math.random() * 0.38);
       const next = pts[Math.min(pts.length - 1, idx + 1)];
       _tangent.subVectors(next, root).normalize();
       _segEnd.set(
-        root.x + (_tangent.x + (Math.random() - 0.5) * 1.65) * len,
+        root.x + (_tangent.x + (Math.random() - 0.5) * 1.75) * len,
         root.y + (_tangent.y + (Math.random() - 0.5) * 1.2) * len,
-        root.z + (_tangent.z + (Math.random() - 0.5) * 1.65) * len
+        root.z + (_tangent.z + (Math.random() - 0.5) * 1.75) * len
       );
       if (_segEnd.y < 0.05) _segEnd.y = 0.05;
-      const bPts = buildJaggedPoints(_segStart, _segEnd, Math.max(4, Math.floor(segments * 0.6)), jitter * 0.55);
-      this.pushBolt(bPts, width * 0.52, life * 0.85, options.colorGlow ?? '#fbbf24', isSkyPillar);
+      const bPts = buildJaggedPoints(_segStart, _segEnd, Math.max(4, Math.floor(segments * 0.6)), jitter * 0.58);
+      this.pushBolt(bPts, width * 0.52, life * 0.85, options.colorGlow ?? '#ffd166', isSkyPillar);
     }
   }
 
-  /** Massive towering sky-to-ground golden lightning pillar + wild radial ground arcs! */
-  public spawnSkyStrike(target: THREE.Vector3, skyHeight = 250, life = 0.68) {
+  /** Massive towering sky-to-ground golden lightning burst + radial ground forks */
+  public spawnSkyStrike(target: THREE.Vector3, skyHeight = 290, life = 0.58) {
     const top = new THREE.Vector3(
-      target.x + (Math.random() - 0.5) * 14,
+      target.x + (Math.random() - 0.5) * 16,
       target.y + skyHeight,
-      target.z + (Math.random() - 0.5) * 14
+      target.z + (Math.random() - 0.5) * 16
     );
-    // Primary thick core pillar
     this.spawnArc(top, target, {
-      width: 5.8,
-      jitter: 9.5,
-      segments: 22,
-      branches: 6,
+      width: 7.2,
+      jitter: 11.5,
+      segments: 20,
+      branches: 5,
       life,
-      colorGlow: '#ffae00',
+      colorGlow: '#ffba08',
       isSkyPillar: true,
     });
-    // Twin secondary intertwined lightning strands
-    for (let s = 0; s < 3; s++) {
-      const offTop = top.clone().add(new THREE.Vector3((Math.random() - 0.5) * 16, 0, (Math.random() - 0.5) * 16));
-      const offBot = target.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4.5, 0, (Math.random() - 0.5) * 4.5));
+    for (let s = 0; s < 2; s++) {
+      const offTop = top.clone().add(new THREE.Vector3((Math.random() - 0.5) * 20, 0, (Math.random() - 0.5) * 20));
+      const offBot = target.clone().add(new THREE.Vector3((Math.random() - 0.5) * 6.5, 0, (Math.random() - 0.5) * 6.5));
       this.spawnArc(offTop, offBot, {
-        width: 2.4,
-        jitter: 14,
-        segments: 18,
-        branches: 3,
-        life: life * (0.7 + Math.random() * 0.25),
-        colorGlow: '#ffd24d',
+        width: 3.1,
+        jitter: 15,
+        segments: 16,
+        branches: 2,
+        life: life * 0.82,
+        colorGlow: '#ffe169',
         isSkyPillar: true,
       });
     }
-    // Wild ground-crawling forks shooting outward from impact
-    for (let g = 0; g < 8; g++) {
-      const ang = (g / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-      const dist = 16 + Math.random() * 24;
+    for (let g = 0; g < 6; g++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 18 + Math.random() * 28;
       const end = new THREE.Vector3(
         target.x + Math.cos(ang) * dist,
-        target.y + 0.3 + Math.random() * 5.5,
+        target.y + 0.3 + Math.random() * 7.5,
         target.z + Math.sin(ang) * dist
       );
-      this.spawnArc(target.clone().add(new THREE.Vector3(0, 1.2, 0)), end, {
-        width: 0.95,
-        jitter: 3.4,
-        segments: 10,
+      this.spawnArc(target.clone().add(new THREE.Vector3(0, 1.4, 0)), end, {
+        width: 1.15,
+        jitter: 3.8,
+        segments: 9,
         branches: 1,
-        life: life * 0.72,
+        life: life * 0.65,
         colorGlow: '#f59e0b',
         isSkyPillar: true,
       });
@@ -317,7 +447,7 @@ export class TitanLightningSystem {
       baseWidth,
       points,
       jitterSeed: Math.random() * 100,
-      reJitterTimer: 0.045,
+      reJitterTimer: 0.036,
       isSkyPillar,
     });
   }
@@ -332,6 +462,70 @@ export class TitanLightningSystem {
 
   public update(dt: number, camPos: THREE.Vector3) {
     this.time += dt;
+
+    // Continuous animated golden thunder pillar + periodic re-strikes!
+    if (this.pillarActive) {
+      this.pillarArcTimer -= dt;
+      if (this.pillarArcTimer <= 0) {
+        this.pillarArcTimer = 0.14;
+        const top = new THREE.Vector3(
+          this.pillarTarget.x + (Math.random() - 0.5) * 18,
+          this.pillarTarget.y + this.pillarHeight,
+          this.pillarTarget.z + (Math.random() - 0.5) * 18
+        );
+        const bot = new THREE.Vector3(
+          this.pillarTarget.x + (Math.random() - 0.5) * 7,
+          this.pillarTarget.y + 0.5,
+          this.pillarTarget.z + (Math.random() - 0.5) * 7
+        );
+        this.spawnArc(top, bot, {
+          width: 4.4 + Math.random() * 2.8,
+          jitter: 12.5,
+          segments: 18,
+          branches: 3,
+          life: 0.22,
+          colorGlow: Math.random() > 0.35 ? '#ffba08' : '#ffe169',
+          isSkyPillar: true,
+        });
+        // Spiraling ground crawl fork
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 14 + Math.random() * 26;
+        this.spawnArc(
+          new THREE.Vector3(this.pillarTarget.x, this.pillarTarget.y + 1.2 + Math.random() * 14, this.pillarTarget.z),
+          new THREE.Vector3(
+            this.pillarTarget.x + Math.cos(ang) * dist,
+            this.pillarTarget.y + 0.3 + Math.random() * 6,
+            this.pillarTarget.z + Math.sin(ang) * dist
+          ),
+          {
+            width: 1.05,
+            jitter: 3.2,
+            segments: 8,
+            branches: 1,
+            life: 0.18,
+            colorGlow: '#ffcb47',
+            isSkyPillar: true,
+          }
+        );
+      }
+    } else if (this.pillarIntensity > 0.005) {
+      this.pillarIntensity = Math.max(0, this.pillarIntensity - dt * 2.1);
+      if (this.pillarIntensity <= 0.005) {
+        this.pillarOuter.visible = false;
+        this.pillarCore.visible = false;
+        this.groundGlow.visible = false;
+      }
+    }
+
+    if (this.pillarOuter.visible) {
+      this.pillarOuterMat.uniforms.uTime.value = this.time;
+      this.pillarOuterMat.uniforms.uIntensity.value = this.pillarIntensity;
+      this.pillarCoreMat.uniforms.uTime.value = this.time;
+      this.pillarCoreMat.uniforms.uIntensity.value = this.pillarIntensity;
+      this.groundGlowMat.uniforms.uTime.value = this.time;
+      this.groundGlowMat.uniforms.uIntensity.value = this.pillarIntensity;
+    }
+
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
       b.age += dt;
@@ -341,11 +535,10 @@ export class TitanLightningSystem {
         continue;
       }
 
-      // Micro-crackle jitter on active bolts!
       b.reJitterTimer -= dt;
       if (b.reJitterTimer <= 0 && b.points.length > 2) {
-        b.reJitterTimer = b.isSkyPillar ? 0.04 : 0.032;
-        const amp = b.isSkyPillar ? 0.85 : 0.08;
+        b.reJitterTimer = b.isSkyPillar ? 0.032 : 0.028;
+        const amp = b.isSkyPillar ? 1.1 : 0.09;
         for (let k = 1; k < b.points.length - 1; k++) {
           b.points[k].x += (Math.random() - 0.5) * amp;
           b.points[k].y += (Math.random() - 0.5) * amp * 0.5;
@@ -354,21 +547,26 @@ export class TitanLightningSystem {
       }
 
       const p = b.age / b.life;
-      const flicker = Math.sin(this.time * 90 + b.jitterSeed) > -0.65 ? 1.0 : 0.45;
-      const fade = Math.pow(1 - p, 1.3) * flicker;
+      const flicker = Math.sin(this.time * 105 + b.jitterSeed) > -0.6 ? 1.0 : 0.45;
+      const fade = Math.pow(1 - p, 1.2) * flicker;
 
       b.coreMat.uniforms.uTime.value = this.time;
-      b.coreMat.uniforms.uOpacity.value = Math.min(1, fade * 1.25);
+      b.coreMat.uniforms.uOpacity.value = Math.min(1, fade * 1.35);
       b.glowMat.uniforms.uTime.value = this.time;
-      b.glowMat.uniforms.uOpacity.value = fade * 0.72;
+      b.glowMat.uniforms.uOpacity.value = fade * 0.85;
 
-      const widthMul = b.isSkyPillar ? 1.0 - p * 0.45 : 1.0 - p * 0.35;
-      writeRibbonGeometry(b.coreMesh.geometry, b.points, b.baseWidth * 0.45 * widthMul, camPos, !b.isSkyPillar);
-      writeRibbonGeometry(b.glowMesh.geometry, b.points, b.baseWidth * 1.85 * widthMul, camPos, !b.isSkyPillar);
+      const widthMul = b.isSkyPillar ? 1.0 - p * 0.38 : 1.0 - p * 0.3;
+      writeRibbonGeometry(b.coreMesh.geometry, b.points, b.baseWidth * 0.46 * widthMul, camPos, !b.isSkyPillar);
+      writeRibbonGeometry(b.glowMesh.geometry, b.points, b.baseWidth * 2.0 * widthMul, camPos, !b.isSkyPillar);
     }
   }
 
   public clear() {
+    this.pillarActive = false;
+    this.pillarIntensity = 0;
+    this.pillarOuter.visible = false;
+    this.pillarCore.visible = false;
+    this.groundGlow.visible = false;
     for (let i = 0; i < this.bolts.length; i++) {
       this.disposeBolt(this.bolts[i]);
     }
@@ -377,5 +575,11 @@ export class TitanLightningSystem {
 
   public dispose() {
     this.clear();
+    this.pillarGeoOuter.dispose();
+    this.pillarGeoCore.dispose();
+    this.groundGlowGeo.dispose();
+    this.pillarOuterMat.dispose();
+    this.pillarCoreMat.dispose();
+    this.groundGlowMat.dispose();
   }
 }

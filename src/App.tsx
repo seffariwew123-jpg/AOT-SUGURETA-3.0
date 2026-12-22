@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ChevronDown, ChevronUp, Cross, Droplets, FlaskConical, Heart, Package, RotateCcw, Scissors, Shirt, SlidersHorizontal, Volume2, VolumeX, X, Zap } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, FlaskConical, Heart, Package, RotateCcw, Scissors, Shirt, SlidersHorizontal, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { OdmEngine } from './game/engine';
-import { BodyPartKey, BodyPartsMap, DEFAULT_ODM_TUNING, HudSnapshot, OdmTuning, PartState } from './game/types';
+import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, HudSnapshot, OdmTuning, PartState, TitanPartKey, TitanPartsMap } from './game/types';
 
 const INITIAL_BODY_PARTS: BodyPartsMap = {
   head: { hp: 100, maxHp: 100, state: 'ok' },
@@ -27,6 +27,48 @@ const PART_LABELS: Record<BodyPartKey, string> = {
   leftLeg: 'الساق اليسرى',
   rightLeg: 'الساق اليمنى',
 };
+
+const INITIAL_TITAN_PARTS: TitanPartsMap = {
+  head: { hp: 100, maxHp: 100, state: 'ok' },
+  upperTorso: { hp: 100, maxHp: 100, state: 'ok' },
+  lowerTorso: { hp: 100, maxHp: 100, state: 'ok' },
+  leftUpperArm: { hp: 60, maxHp: 60, state: 'ok' },
+  leftLowerArm: { hp: 50, maxHp: 50, state: 'ok' },
+  leftHand: { hp: 35, maxHp: 35, state: 'ok' },
+  rightUpperArm: { hp: 60, maxHp: 60, state: 'ok' },
+  rightLowerArm: { hp: 50, maxHp: 50, state: 'ok' },
+  rightHand: { hp: 35, maxHp: 35, state: 'ok' },
+  leftUpperLeg: { hp: 70, maxHp: 70, state: 'ok' },
+  leftLowerLeg: { hp: 60, maxHp: 60, state: 'ok' },
+  leftFoot: { hp: 40, maxHp: 40, state: 'ok' },
+  rightUpperLeg: { hp: 70, maxHp: 70, state: 'ok' },
+  rightLowerLeg: { hp: 60, maxHp: 60, state: 'ok' },
+  rightFoot: { hp: 40, maxHp: 40, state: 'ok' },
+};
+
+const TITAN_PART_LABELS: Record<TitanPartKey, string> = {
+  head: 'الرأس',
+  upperTorso: 'الجذع العلوي',
+  lowerTorso: 'الجذع السفلي',
+  leftUpperArm: 'الذراع العلوية اليسرى',
+  leftLowerArm: 'الذراع السفلية اليسرى',
+  leftHand: 'اليد اليسرى',
+  rightUpperArm: 'الذراع العلوية اليمنى',
+  rightLowerArm: 'الذراع السفلية اليمنى',
+  rightHand: 'اليد اليمنى',
+  leftUpperLeg: 'الفخذ الأيسر',
+  leftLowerLeg: 'الساق السفلية اليسرى',
+  leftFoot: 'القدم اليسرى',
+  rightUpperLeg: 'الفخذ الأيمن',
+  rightLowerLeg: 'الساق السفلية اليمنى',
+  rightFoot: 'القدم اليمنى',
+};
+
+function getCameraModeLabel(mode: CameraViewMode): string {
+  if (mode === 'inside') return 'داخل العملاق';
+  if (mode === 'first') return 'منظور أول';
+  return 'منظور ثالث';
+}
 
 function getPartFill(state: PartState): string {
   if (state === 'regenerating') return '#38bdf8';
@@ -50,6 +92,15 @@ const INITIAL_HUD: HudSnapshot = {
   titanPhase: 'human',
   titanCooldown: 0,
   titanRegenerating: false,
+  titanFreeFalling: false,
+  titanNapePeek: false,
+  titanTripping: false,
+  titanCrawling: false,
+  titanLimping: false,
+  titanCombatMode: 'combat',
+  titanBlocking: false,
+  titanWaitForLandJump: false,
+  yellowFlash: 0,
   shifterMarksActive: false,
   clothesTorn: false,
   nearClothingStation: false,
@@ -104,7 +155,13 @@ const INITIAL_HUD: HudSnapshot = {
   canRightHook: true,
   canLeftWeapon: true,
   canRightWeapon: true,
+  camViewMode: 'third',
+  titanHp: 100,
   bodyParts: INITIAL_BODY_PARTS,
+  titanParts: INITIAL_TITAN_PARTS,
+  titanRegenSeconds: {},
+  titanRegenProgress: {},
+  titanRegenWaiting: {},
 };
 
 export default function App() {
@@ -156,10 +213,27 @@ export default function App() {
     engineRef.current?.resetPlayer();
   };
 
+  const isTitanForm =
+    hud.titanPhase === 'forming' ||
+    hud.titanPhase === 'roaring' ||
+    hud.titanPhase === 'titan' ||
+    hud.titanPhase === 'napePeek' ||
+    hud.titanPhase === 'kneeling' ||
+    hud.titanPhase === 'fallingExit' ||
+    hud.titanPhase === 'explodeExit';
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#cfd7dc]">
       {/* Dedicated isolated WebGL canvas container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Golden Titan Lightning Flash Overlay (no backdrop-blur over WebGL) */}
+      {hud.started && hud.yellowFlash > 0.01 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10 bg-amber-200"
+          style={{ opacity: Math.min(0.75, hud.yellowFlash * 0.65) }}
+        />
+      )}
 
       {/* Top-Center Role Switcher: Human | Shifter */}
       {hud.started && (
@@ -349,6 +423,11 @@ export default function App() {
                 <span className={hud.lockEnabled ? 'text-white/90' : 'text-sky-300'}>
                   {hud.lockEnabled ? '² قفل مفعل' : '² تصويب بالماوس'}
                 </span>
+                <span className="text-white/30">|</span>
+                <span className="flex items-center gap-1 text-sky-200/95">
+                  <Eye className="h-3 w-3" />
+                  <span>I · {getCameraModeLabel(hud.camViewMode)}</span>
+                </span>
                 {hud.sliding && (
                   <>
                     <span className="text-white/30">|</span>
@@ -392,9 +471,24 @@ export default function App() {
                   {hud.titanPhase === 'strike' && 'الصاعقة!'}
                   {hud.titanPhase === 'forming' && 'يتشكل جسم العملاق...'}
                   {hud.titanPhase === 'roaring' && 'زئير العملاق!'}
-                  {hud.titanPhase === 'titan' && 'وضع العملاق · اضغط F للخروج'}
+                  {hud.titanPhase === 'titan' && (
+                    hud.titanFreeFalling
+                      ? 'سقوط حر! انظر للأسفل لتسريع الهبوط (+20%) · G خروج في الهواء'
+                      : hud.titanBlocking
+                        ? 'دفاع X (F)'
+                        : hud.titanCombatMode === 'combat'
+                          ? 'نمط القتال · R إمساك · M1 لكمة · Q/E ركلة · F دفاع · G خروج'
+                          : 'نمط الإمساك · R قتال · M1 إمساك · F دفاع · G خروج'
+                  )}
+                  {hud.titanPhase === 'napePeek' && 'خروج جزئي من مؤخرة العنق · G دخول · F نزع التحول'}
+                  {hud.titanPhase === 'fallingExit' && (
+                    hud.titanWaitForLandJump
+                      ? 'بانتظار الاصطدام بالأرض للقفز فوراً...'
+                      : 'خروج جوي (G) · اضغط F للقفز عند الاصطدام أو G للدخول مجدداً'
+                  )}
+                  {hud.titanPhase === 'explodeExit' && 'انفجر العملاق! جاري الخروج من الرأس والجذع...'}
                   {hud.titanPhase === 'kneeling' && 'ينزل العملاق على ركبتيه...'}
-                  {hud.titanPhase === 'emerging' && 'خروج من النخاع الشوكي...'}
+                  {hud.titanPhase === 'emerging' && 'شق مؤخرة العنق والخروج...'}
                   {hud.titanPhase === 'cooldown' && `تجدد وتبريد: ${hud.titanCooldown.toFixed(1)}ث`}
                 </span>
               </div>
@@ -403,7 +497,7 @@ export default function App() {
                   <div
                     className="h-full transition-all duration-100"
                     style={{
-                      width: `${Math.max(0, Math.min(100, (1 - hud.titanCooldown / 10) * 100))}%`,
+                      width: `${Math.max(0, Math.min(100, (1 - hud.titanCooldown / 20) * 100))}%`,
                       backgroundColor: hud.titanRegenerating ? '#38bdf8' : '#f59e0b',
                     }}
                   />
@@ -413,6 +507,49 @@ export default function App() {
                 <span className={hud.lockEnabled ? 'text-white/90' : 'text-sky-300'}>
                   {hud.lockEnabled ? '² قفل مفعل' : '² تصويب بالماوس'}
                 </span>
+                <span className="text-white/30">|</span>
+                <span className="flex items-center gap-1 text-amber-200/95">
+                  <Eye className="h-3 w-3" />
+                  <span>I · {getCameraModeLabel(hud.camViewMode)}</span>
+                </span>
+                {hud.titanFreeFalling && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="text-red-300">سقوط حر</span>
+                  </>
+                )}
+                {hud.titanTripping && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="text-orange-300">فقدان التوازن</span>
+                  </>
+                )}
+                {hud.titanCrawling && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="text-amber-300">زحف</span>
+                  </>
+                )}
+                {hud.titanLimping && !hud.titanCrawling && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="text-yellow-300">عرج</span>
+                  </>
+                )}
+                {hud.titanPhase === 'titan' && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className={hud.titanCombatMode === 'combat' ? 'text-rose-300' : 'text-cyan-300'}>
+                      {hud.titanCombatMode === 'combat' ? 'قتال' : 'إمساك'}
+                    </span>
+                  </>
+                )}
+                {hud.titanBlocking && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="text-sky-300">دفاع X</span>
+                  </>
+                )}
                 {hud.sliding && (
                   <>
                     <span className="text-white/30">|</span>
@@ -434,8 +571,364 @@ export default function App() {
         </div>
       )}
 
-      {/* Side Body Damage & Health Panel */}
-      {hud.started && (
+      {/* Side Body Damage & Health Panel (Switches immediately on forming to clean 15-part Titan Diagram) */}
+      {hud.started && isTitanForm ? (
+        <div
+          dir="rtl"
+          className="pointer-events-auto fixed top-20 right-4 z-10 w-48 rounded-lg border border-amber-400/35 bg-[rgba(18,16,14,0.88)] p-2.5 text-white shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-sm"
+        >
+          <div className="mb-1 flex items-center justify-between text-[11px] font-bold">
+            <span className="flex items-center gap-1 text-amber-200">
+              <Zap className="h-3.5 w-3.5 text-amber-400" />
+              <span>جسد العملاق</span>
+            </span>
+            <span className="font-hud text-[11px] text-amber-300">
+              {Math.max(0, Math.round(hud.titanHp))}/100
+            </span>
+          </div>
+
+          {/* Titan HP Bar */}
+          <div className="mb-2 h-2 w-full overflow-hidden rounded-sm bg-black/55">
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${Math.max(0, Math.min(100, hud.titanHp))}%`,
+                backgroundColor: hud.titanHp <= 30 ? '#ef4444' : hud.titanHp <= 65 ? '#f59e0b' : '#22c55e',
+              }}
+            />
+          </div>
+
+          {/* Clean Solid 15-Part Clickable Titan SVG Silhouette (no dashed lines, no hover tooltips) */}
+          <div className="flex justify-center py-0.5">
+            <svg viewBox="0 0 124 198" className="h-44 w-28 overflow-visible">
+              {/* Head */}
+              <rect
+                x="46"
+                y="4"
+                width="32"
+                height="26"
+                rx="4"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.head.state)}
+                fillOpacity={hud.titanParts.head.state === 'ok' ? 0.92 : 0.7}
+                stroke={getPartStroke(hud.titanParts.head.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('head')}
+              />
+
+              {/* Upper Torso */}
+              <rect
+                x="35"
+                y="33"
+                width="54"
+                height="36"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.upperTorso.state)}
+                fillOpacity={hud.titanParts.upperTorso.state === 'ok' ? 0.92 : 0.7}
+                stroke={getPartStroke(hud.titanParts.upperTorso.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('upperTorso')}
+              />
+
+              {/* Lower Torso */}
+              <rect
+                x="38"
+                y="72"
+                width="48"
+                height="25"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.lowerTorso.state)}
+                fillOpacity={hud.titanParts.lowerTorso.state === 'ok' ? 0.92 : 0.7}
+                stroke={getPartStroke(hud.titanParts.lowerTorso.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('lowerTorso')}
+              />
+
+              {/* Right Upper Arm (screen-left) */}
+              <rect
+                x="11"
+                y="34"
+                width="20"
+                height="24"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.rightUpperArm.state)}
+                fillOpacity={hud.titanParts.rightUpperArm.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.rightUpperArm.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('rightUpperArm')}
+              />
+
+              {/* Right Lower Arm (screen-left) */}
+              <rect
+                x="11"
+                y="61"
+                width="20"
+                height="24"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.rightLowerArm.state)}
+                fillOpacity={hud.titanParts.rightLowerArm.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.rightLowerArm.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('rightLowerArm')}
+              />
+
+              {/* Right Hand (screen-left) */}
+              <rect
+                x="10"
+                y="88"
+                width="22"
+                height="18"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.rightHand.state)}
+                fillOpacity={hud.titanParts.rightHand.state === 'ok' ? 0.94 : 0.68}
+                stroke={getPartStroke(hud.titanParts.rightHand.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('rightHand')}
+              />
+
+              {/* Left Upper Arm (screen-right) */}
+              <rect
+                x="93"
+                y="34"
+                width="20"
+                height="24"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.leftUpperArm.state)}
+                fillOpacity={hud.titanParts.leftUpperArm.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.leftUpperArm.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('leftUpperArm')}
+              />
+
+              {/* Left Lower Arm (screen-right) */}
+              <rect
+                x="93"
+                y="61"
+                width="20"
+                height="24"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.leftLowerArm.state)}
+                fillOpacity={hud.titanParts.leftLowerArm.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.leftLowerArm.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('leftLowerArm')}
+              />
+
+              {/* Left Hand (screen-right) */}
+              <rect
+                x="92"
+                y="88"
+                width="22"
+                height="18"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.leftHand.state)}
+                fillOpacity={hud.titanParts.leftHand.state === 'ok' ? 0.94 : 0.68}
+                stroke={getPartStroke(hud.titanParts.leftHand.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('leftHand')}
+              />
+
+              {/* Right Upper Leg (screen-left) */}
+              <rect
+                x="39"
+                y="101"
+                width="21"
+                height="32"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.rightUpperLeg.state)}
+                fillOpacity={hud.titanParts.rightUpperLeg.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.rightUpperLeg.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('rightUpperLeg')}
+              />
+
+              {/* Right Lower Leg (screen-left) */}
+              <rect
+                x="39"
+                y="136"
+                width="21"
+                height="32"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.rightLowerLeg.state)}
+                fillOpacity={hud.titanParts.rightLowerLeg.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.rightLowerLeg.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('rightLowerLeg')}
+              />
+
+              {/* Right Foot (screen-left) */}
+              <rect
+                x="37"
+                y="171"
+                width="23"
+                height="19"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.rightFoot.state)}
+                fillOpacity={hud.titanParts.rightFoot.state === 'ok' ? 0.94 : 0.68}
+                stroke={getPartStroke(hud.titanParts.rightFoot.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('rightFoot')}
+              />
+
+              {/* Left Upper Leg (screen-right) */}
+              <rect
+                x="64"
+                y="101"
+                width="21"
+                height="32"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.leftUpperLeg.state)}
+                fillOpacity={hud.titanParts.leftUpperLeg.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.leftUpperLeg.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('leftUpperLeg')}
+              />
+
+              {/* Left Lower Leg (screen-right) */}
+              <rect
+                x="64"
+                y="136"
+                width="21"
+                height="32"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.leftLowerLeg.state)}
+                fillOpacity={hud.titanParts.leftLowerLeg.state === 'ok' ? 0.92 : 0.68}
+                stroke={getPartStroke(hud.titanParts.leftLowerLeg.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('leftLowerLeg')}
+              />
+
+              {/* Left Foot (screen-right) */}
+              <rect
+                x="64"
+                y="171"
+                width="23"
+                height="19"
+                rx="3"
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                fill={getPartFill(hud.titanParts.leftFoot.state)}
+                fillOpacity={hud.titanParts.leftFoot.state === 'ok' ? 0.94 : 0.68}
+                stroke={getPartStroke(hud.titanParts.leftFoot.state)}
+                strokeWidth={1.3}
+                onClick={() => engineRef.current?.debugDamageTitanPart('leftFoot')}
+              />
+            </svg>
+          </div>
+
+          {/* Movement penalty badges */}
+          {(hud.titanTripping || hud.titanCrawling || hud.titanLimping) && (
+            <div className="mb-1.5 flex flex-wrap gap-1 text-[9px] font-bold">
+              {hud.titanTripping && (
+                <span className="rounded bg-orange-500/30 px-1.5 py-0.5 text-orange-200">فقدان التوازن</span>
+              )}
+              {hud.titanCrawling && (
+                <span className="rounded bg-amber-500/30 px-1.5 py-0.5 text-amber-200">زحف</span>
+              )}
+              {hud.titanLimping && !hud.titanCrawling && (
+                <span className="rounded bg-yellow-500/25 px-1.5 py-0.5 text-yellow-200">عرج</span>
+              )}
+            </div>
+          )}
+
+          {/* Regenerating parts countdown list */}
+          {(() => {
+            const damagedKeys = (Object.keys(TITAN_PART_LABELS) as TitanPartKey[]).filter(
+              (k) => hud.titanParts[k].state !== 'ok'
+            );
+            if (damagedKeys.length === 0) {
+              return (
+                <div className="mt-1.5 border-t border-white/10 pt-2 text-center text-[10px] font-semibold text-emerald-300/90">
+                  جسد العملاق مكتمل
+                </div>
+              );
+            }
+            return (
+              <div className="mt-1.5 border-t border-white/10 pt-2">
+                <div className="mb-1.5 flex items-center justify-between text-[9.5px] font-bold text-white/65">
+                  <span>الأطراف المتضررة</span>
+                  <span className="font-hud rounded bg-white/10 px-1.5 py-0.5 text-[9px] text-amber-200">
+                    {damagedKeys.length}
+                  </span>
+                </div>
+                <div className="titan-scroll flex max-h-36 flex-col gap-1.5 overflow-y-auto pl-1">
+                  {damagedKeys.map((k) => {
+                    const waiting = Boolean(hud.titanRegenWaiting[k]);
+                    const prog = Math.max(0, Math.min(1, hud.titanRegenProgress[k] ?? 0));
+                    const pct = Math.round(prog * 100);
+                    const secs = hud.titanRegenSeconds[k];
+                    const phaseLabel = waiting
+                      ? 'بالانتظار'
+                      : prog < 0.35
+                        ? 'عظم'
+                        : prog < 0.68
+                          ? 'عضل'
+                          : 'جلد';
+                    const barColor = waiting
+                      ? '#64748b'
+                      : prog < 0.35
+                        ? '#f59e0b'
+                        : prog < 0.68
+                          ? '#f43f5e'
+                          : '#38bdf8';
+                    return (
+                      <div
+                        key={k}
+                        className="rounded border border-white/10 bg-white/[0.045] px-2 py-1.5"
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+                          <span className="truncate font-semibold text-white/90">
+                            {TITAN_PART_LABELS[k]}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span
+                              className="rounded px-1 py-0.5 text-[8.5px] font-bold leading-none"
+                              style={{
+                                backgroundColor: waiting
+                                  ? 'rgba(100,116,139,0.28)'
+                                  : `${barColor}28`,
+                                color: waiting ? '#cbd5e1' : barColor,
+                              }}
+                            >
+                              {phaseLabel}
+                            </span>
+                            {!waiting && secs !== undefined && (
+                              <span className="font-hud text-[9.5px] font-bold text-white/85">
+                                {Math.ceil(secs)}ث
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-black/50">
+                          <div
+                            className="h-full rounded-full transition-[width] duration-150"
+                            style={{
+                              width: `${waiting ? 0 : Math.max(4, pct)}%`,
+                              backgroundColor: barColor,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      ) : hud.started ? (
         <div
           dir="rtl"
           className="pointer-events-none fixed top-20 right-4 z-10 w-44 rounded-lg border border-white/15 bg-[rgba(15,20,26,0.78)] p-2.5 text-white shadow-[0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-sm"
@@ -651,9 +1144,9 @@ export default function App() {
                 }`}
               >
                 {hud.bodyParts.lowerTorso.state === 'regenerating'
-                  ? 'السفلي يتجدد · الدم يرتفع'
+                  ? 'السفلي يتجدد (20ث) · الدم يرتفع'
                   : hud.role === 'shifter'
-                    ? 'انقطاع السفلي · زحف'
+                    ? 'انقطاع السفلي · يتجدد'
                     : hud.bodyParts.lowerTorso.state === 'bandaged'
                       ? 'السفلي مضمّد · نزيف بطيء'
                       : 'انقطاع السفلي · نزيف حاد'}
@@ -671,7 +1164,7 @@ export default function App() {
             )}
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Medical Station Bandage Prompt (Human only) */}
       {hud.started && hud.role === 'human' && hud.nearMedStation && !hud.dead && (
@@ -901,7 +1394,7 @@ export default function App() {
           </div>
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto p-3.5">
+          <div className="titan-scroll flex-1 overflow-y-auto p-3.5">
             {systemTab === 'physics' ? (
               <div className="flex flex-col gap-3.5 text-[11px]">
                 <label className="flex flex-col gap-1">
@@ -1021,6 +1514,90 @@ export default function App() {
                   </button>
                 </div>
               </div>
+            ) : isTitanForm ? (
+              <div className="flex flex-col gap-3 text-[11px]">
+                {/* Titan Testing Controls */}
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    onClick={() => engineRef.current?.fillTitanHp()}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600/85 px-3 py-2 font-bold text-white transition-colors hover:bg-emerald-500"
+                  >
+                    <Heart className="h-3.5 w-3.5" />
+                    <span>زيادة دم العملاق (100%)</span>
+                  </button>
+
+                  <button
+                    onClick={() => engineRef.current?.debugHealAllTitanParts()}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-sky-600/85 px-3 py-2 font-bold text-white transition-colors hover:bg-sky-500"
+                  >
+                    <Cross className="h-3.5 w-3.5" />
+                    <span>علاج جميع أجزاء العملاق</span>
+                  </button>
+
+                  <button
+                    onClick={() => engineRef.current?.debugTeleportToSky()}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-amber-400/45 bg-amber-600/35 px-3 py-2 font-bold text-amber-100 transition-colors hover:bg-amber-600/55"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
+                    <span>نقل عالياً للسماء (FreeFall)</span>
+                  </button>
+                </div>
+
+                {/* Split 15-Part Titan Dismemberment Test Triggers */}
+                <div className="border-t border-white/10 pt-2.5">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
+                    <Scissors className="h-3.5 w-3.5" />
+                    <span>قطع أجزاء العملاق (15 جزء)</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['head', 'الرأس'],
+                        ['upperTorso', 'الجذع العلوي'],
+                        ['lowerTorso', 'الجذع السفلي'],
+                        ['rightUpperArm', 'ذراع علوية يمنى'],
+                        ['leftUpperArm', 'ذراع علوية يسرى'],
+                        ['rightLowerArm', 'ذراع سفلية يمنى'],
+                        ['leftLowerArm', 'ذراع سفلية يسرى'],
+                        ['rightHand', 'اليد اليمنى'],
+                        ['leftHand', 'اليد اليسرى'],
+                        ['rightUpperLeg', 'فخذ أيمن'],
+                        ['leftUpperLeg', 'فخذ أيسر'],
+                        ['rightLowerLeg', 'ساق سفلية يمنى'],
+                        ['leftLowerLeg', 'ساق سفلية يسرى'],
+                        ['rightFoot', 'القدم اليمنى'],
+                        ['leftFoot', 'القدم اليسرى'],
+                      ] as Array<[TitanPartKey, string]>
+                    ).map(([key, label]) => {
+                      const isLost = hud.titanParts[key].state !== 'ok';
+                      return (
+                        <button
+                          key={key}
+                          onClick={() => engineRef.current?.debugDamageTitanPart(key)}
+                          className={`cursor-pointer rounded border px-2 py-1.5 text-[10px] font-bold transition-colors ${
+                            key === 'lowerTorso'
+                              ? 'col-span-2 border-orange-500/45 bg-orange-600/25 text-orange-200 hover:bg-orange-600/45'
+                              : isLost
+                                ? 'border-sky-400/45 bg-sky-500/20 text-sky-200 hover:bg-sky-500/35'
+                                : 'border-white/15 bg-white/10 text-white/90 hover:border-red-400/50 hover:bg-red-500/35'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Full Restart Button */}
+                <button
+                  onClick={handleReset}
+                  className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-white/15 bg-white/10 px-3 py-2 font-bold text-white transition-colors hover:bg-white/20"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>إعادة ضبط كاملة (O)</span>
+                </button>
+              </div>
             ) : (
               <div className="flex flex-col gap-3 text-[11px]">
                 {/* Quick Vitals & Utility Actions */}
@@ -1050,6 +1627,13 @@ export default function App() {
                   >
                     <Cross className="h-3.5 w-3.5 text-red-600" />
                     <span>علاج / تضميد الأجزاء المصابة</span>
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.debugTeleportToSky()}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-amber-400/45 bg-amber-600/30 px-3 py-2 font-bold text-amber-100 transition-colors hover:bg-amber-600/50"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
+                    <span>نقل عالياً للسماء (FreeFall)</span>
                   </button>
                   <p className="text-center text-[10px] text-white/60">
                     التضميد يوقف نزيف الأطراف ويبطئ نزيف الجذع السفلي فقط
@@ -1189,11 +1773,27 @@ export default function App() {
                         انزلاق
                       </span>
                       <span className="whitespace-nowrap text-amber-300">
+                        <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">R</kbd>
+                        قتال / إمساك
+                      </span>
+                      <span className="whitespace-nowrap text-sky-300">
+                        <kbd className="font-hud ml-1 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-200">M1 / Q / E</kbd>
+                        لكمة / ركلتان
+                      </span>
+                      <span className="whitespace-nowrap text-amber-300">
                         <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">F</kbd>
-                        تحول / خروج عملاق
+                        تحول / دفاع X / قفز جوي
+                      </span>
+                      <span className="whitespace-nowrap text-rose-300">
+                        <kbd className="font-hud ml-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] text-rose-200">G</kbd>
+                        خروج جزئي / جوي / دخول
                       </span>
                     </>
                   )}
+                  <span className="whitespace-nowrap">
+                    <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">I</kbd>
+                    الكاميرا ({getCameraModeLabel(hud.camViewMode)})
+                  </span>
                   <span className="whitespace-nowrap">
                     <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">O</kbd>
                     إعادة

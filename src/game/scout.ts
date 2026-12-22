@@ -102,6 +102,13 @@ export interface ScoutRig {
     legsToppleDirZ: number;
     showGear?: boolean;
     clothesTorn?: boolean;
+    tornParts?: {
+      leftArm?: boolean;
+      rightArm?: boolean;
+      leftLeg?: boolean;
+      rightLeg?: boolean;
+      lowerTorso?: boolean;
+    };
     shifterMarksOpacity?: number;
     biteProgress?: number; // 0..1 raises hand to mouth to bite
     regenProgress?: {
@@ -111,6 +118,9 @@ export interface ScoutRig {
       rightLeg?: number;
       lowerTorso?: number;
     };
+    pilotMode?: 'none' | 'inside' | 'peek' | 'emerge' | 'emergeLegs';
+    pilotPull?: number; // 0..1 progress during emerge / emergeLegs
+    hideHead?: boolean;
   }) => void;
   dispose: () => void;
 }
@@ -316,6 +326,62 @@ function makeTornTorsoBackTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Cropped ripped upper shirt texture when lower torso regenerates (bare lower belly/back + white boxer waistband) */
+function makeCroppedShirtTexture(isBack: boolean): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  // Bare skin lower torso/waist
+  ctx.fillStyle = '#e6c5a3';
+  ctx.fillRect(0, 0, 128, 128);
+  // Intact upper off-white shirt half
+  ctx.fillStyle = '#e6e0d4';
+  ctx.fillRect(0, 0, 128, 62);
+  // Ragged torn shirt hem across waist
+  ctx.beginPath();
+  ctx.moveTo(0, 56);
+  ctx.lineTo(18, 72);
+  ctx.lineTo(36, 58);
+  ctx.lineTo(58, 76);
+  ctx.lineTo(78, 60);
+  ctx.lineTo(100, 74);
+  ctx.lineTo(118, 60);
+  ctx.lineTo(128, 66);
+  ctx.lineTo(128, 0);
+  ctx.lineTo(0, 0);
+  ctx.closePath();
+  ctx.fill();
+  // Upper Survey Corps cropped brown jacket
+  ctx.fillStyle = '#8b613c';
+  if (isBack) {
+    ctx.fillRect(0, 0, 128, 52);
+  } else {
+    ctx.fillRect(0, 0, 38, 54);
+    ctx.fillRect(90, 0, 38, 54);
+  }
+  // Subtle dark torn fabric edge
+  ctx.strokeStyle = 'rgba(40, 26, 18, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, 56);
+  ctx.lineTo(18, 72);
+  ctx.lineTo(36, 58);
+  ctx.lineTo(58, 76);
+  ctx.lineTo(78, 60);
+  ctx.lineTo(100, 74);
+  ctx.lineTo(118, 60);
+  ctx.lineTo(128, 66);
+  ctx.stroke();
+  // Crisp white boxer shorts waistband at bottom of torso
+  ctx.fillStyle = '#f5f6f8';
+  ctx.fillRect(0, 110, 128, 18);
+  ctx.fillStyle = '#d4d8de';
+  ctx.fillRect(0, 110, 128, 4);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Iconic Attack Titan Shifter facial marks matching the user's attached reference images:
  * Parallel dark-crimson/rusty-brown curved vertical streaks descending beneath both eyes
@@ -418,13 +484,26 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   const backTex = makeTorsoBackTexture();
   const tornFrontTex = makeTornTorsoFrontTexture();
   const tornBackTex = makeTornTorsoBackTexture();
+  const croppedFrontTex = makeCroppedShirtTexture(false);
+  const croppedBackTex = makeCroppedShirtTexture(true);
   const shifterMarksTex = makeShifterFaceMarksTexture();
   const gripTex = makeGripTexture();
-  localTex.push(frontTex, backTex, tornFrontTex, tornBackTex, shifterMarksTex, gripTex);
+  localTex.push(
+    frontTex,
+    backTex,
+    tornFrontTex,
+    tornBackTex,
+    croppedFrontTex,
+    croppedBackTex,
+    shifterMarksTex,
+    gripTex
+  );
   const gripMat = trackMat(new THREE.MeshLambertMaterial({ map: gripTex }));
 
   // Body materials
   const skinMat = trackMat(new THREE.MeshLambertMaterial({ color: '#e6c5a3' }));
+  const whiteBoxerMat = trackMat(new THREE.MeshLambertMaterial({ color: '#f5f6f8' }));
+  const boxerBandMat = trackMat(new THREE.MeshLambertMaterial({ color: '#dde1e7' }));
   const hairMat = trackMat(new THREE.MeshLambertMaterial({ color: '#1d1815' }));
   const jacketMat = trackMat(new THREE.MeshLambertMaterial({ color: '#8b613c' }));
   const tornJacketMat = trackMat(new THREE.MeshLambertMaterial({ color: '#6b472b' }));
@@ -432,6 +511,8 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   const torsoBackMat = trackMat(new THREE.MeshLambertMaterial({ map: backTex }));
   const tornTorsoFrontMat = trackMat(new THREE.MeshLambertMaterial({ map: tornFrontTex }));
   const tornTorsoBackMat = trackMat(new THREE.MeshLambertMaterial({ map: tornBackTex }));
+  const croppedTorsoFrontMat = trackMat(new THREE.MeshLambertMaterial({ map: croppedFrontTex }));
+  const croppedTorsoBackMat = trackMat(new THREE.MeshLambertMaterial({ map: croppedBackTex }));
   const pantsMat = trackMat(new THREE.MeshLambertMaterial({ color: '#e4dfd4' }));
   const tornPantsMat = trackMat(new THREE.MeshLambertMaterial({ color: '#bdb09e' }));
   const leatherStrapMat = trackMat(new THREE.MeshLambertMaterial({ color: '#4a311f' }));
@@ -507,9 +588,28 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   // ── Tall Roblox R6 Character Proportions (~2.78m height) ──
   const cleanTorsoMats = [jacketMat, jacketMat, jacketMat, pantsMat, torsoBackMat, torsoFrontMat];
   const tornTorsoMats = [tornJacketMat, tornJacketMat, tornJacketMat, tornPantsMat, tornTorsoBackMat, tornTorsoFrontMat];
+  const croppedTorsoMats = [skinMat, skinMat, jacketMat, whiteBoxerMat, croppedTorsoBackMat, croppedTorsoFrontMat];
+  const bareTorsoMats = [skinMat, skinMat, skinMat, whiteBoxerMat, skinMat, skinMat];
   const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.92, 1.04, 0.46)), cleanTorsoMats);
   torso.position.y = 0.48;
   upperBody.add(torso);
+
+  // Clean white boxer shorts waistband wrapping bottom of pelvis/torso (hidden unless torn!)
+  const boxerWaist = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.95, 0.16, 0.49)),
+    whiteBoxerMat
+  );
+  boxerWaist.position.set(0, 0.04, 0);
+  boxerWaist.visible = false;
+  upperBody.add(boxerWaist);
+
+  const boxerBand = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.96, 0.045, 0.5)),
+    boxerBandMat
+  );
+  boxerBand.position.set(0, 0.11, 0);
+  boxerBand.visible = false;
+  upperBody.add(boxerBand);
 
   const chestSteamSocket = new THREE.Object3D();
   chestSteamSocket.position.set(0, 0.56, 0);
@@ -1037,10 +1137,18 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     const boot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.43, 0.6, 0.44)), bootMat);
     boot.position.y = -0.84;
     g.add(boot);
+    // Crisp white boxer short leg sleeve (shown ONLY when this leg's clothing is torn!)
+    const boxerLeg = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.44, 0.34, 0.45)),
+      whiteBoxerMat
+    );
+    boxerLeg.position.y = -0.17;
+    boxerLeg.visible = false;
+    g.add(boxerLeg);
     const footSock = new THREE.Object3D();
     footSock.position.set(0, -1.1, 0.14);
     g.add(footSock);
-    return { g, footSock };
+    return { g, footSock, thigh, s1, s2, boot, boxerLeg };
   };
   const leftLegObj = makeLeg(-1);
   const rightLegObj = makeLeg(1);
@@ -1381,9 +1489,13 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     legsToppleDirZ,
     showGear = true,
     clothesTorn = false,
+    tornParts,
     shifterMarksOpacity = 0,
     biteProgress = 0,
     regenProgress,
+    pilotMode = 'none',
+    pilotPull = 0,
+    hideHead = false,
   }) => {
     const isSpears = weaponMode === 'spears';
     const hasHead = headState !== 'severed' && headState !== 'bandaged' && headState !== 'regenerating';
@@ -1394,14 +1506,65 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     const hasLeftLeg = leftLegState !== 'severed' && leftLegState !== 'bandaged' && leftLegState !== 'regenerating';
     const hasRightLeg = rightLegState !== 'severed' && rightLegState !== 'bandaged' && rightLegState !== 'regenerating';
 
-    // Swap intact vs torn uniform textures cleanly!
-    torso.material = clothesTorn ? tornTorsoMats : cleanTorsoMats;
-    const activeSleeve = clothesTorn ? tornJacketMat : jacketMat;
-    const activePants = clothesTorn ? tornPantsMat : pantsMat;
-    (leftArm.children[0] as THREE.Mesh).material = activeSleeve;
-    (rightArm.children[0] as THREE.Mesh).material = activeSleeve;
-    (leftLeg.children[0] as THREE.Mesh).material = activePants;
-    (rightLeg.children[0] as THREE.Mesh).material = activePants;
+    // Per-limb realistic torn clothing state:
+    //  • Lost left/right leg -> white boxer half + bare leg + NO boot, NO straps!
+    //  • Lost both legs -> full white boxer shorts + both bare legs/feet!
+    //  • Lost left/right arm -> bare skin arm (no sleeve/cuff)
+    //  • Lost both arms -> FULL outfit stripped (bare torso + bare arms + white boxers + bare legs/feet!)
+    //  • Lost lowerTorso -> cropped torn upper shirt + bare belly/waist + white boxers + bare legs/feet!
+    const armLTorn = Boolean(tornParts?.leftArm);
+    const armRTorn = Boolean(tornParts?.rightArm);
+    const bothArmsTorn = armLTorn && armRTorn;
+    const lowerTorn = Boolean(tornParts?.lowerTorso);
+    const legLTorn = Boolean(tornParts?.leftLeg || lowerTorn || bothArmsTorn);
+    const legRTorn = Boolean(tornParts?.rightLeg || lowerTorn || bothArmsTorn);
+    const bothLegsTorn = legLTorn && legRTorn;
+
+    // Torso clothing swap
+    if (bothArmsTorn) {
+      torso.material = bareTorsoMats;
+    } else if (lowerTorn) {
+      torso.material = croppedTorsoMats;
+    } else if (clothesTorn) {
+      torso.material = tornTorsoMats;
+    } else {
+      torso.material = cleanTorsoMats;
+    }
+
+    // White boxer waistband visible when wearing full boxers (both legs, lower torso, or both arms lost)
+    const showFullBoxerBand = bothLegsTorn || lowerTorn || bothArmsTorn;
+    boxerWaist.visible = hasUpperTorso && showFullBoxerBand;
+    boxerBand.visible = hasUpperTorso && showFullBoxerBand;
+
+    // Left / Right arm clothing (bare skin if that arm or both arms lost)
+    const lArmBare = armLTorn || bothArmsTorn;
+    const rArmBare = armRTorn || bothArmsTorn;
+    (leftArm.children[0] as THREE.Mesh).material = lArmBare
+      ? skinMat
+      : clothesTorn
+        ? tornJacketMat
+        : jacketMat;
+    (leftArm.children[1] as THREE.Mesh).material = lArmBare ? skinMat : bootMat;
+    (rightArm.children[0] as THREE.Mesh).material = rArmBare
+      ? skinMat
+      : clothesTorn
+        ? tornJacketMat
+        : jacketMat;
+    (rightArm.children[1] as THREE.Mesh).material = rArmBare ? skinMat : bootMat;
+
+    // Left leg clothing (white boxer half + bare skin leg & barefoot if torn!)
+    leftLegObj.thigh.material = legLTorn ? skinMat : clothesTorn ? tornPantsMat : pantsMat;
+    leftLegObj.boot.material = legLTorn ? skinMat : bootMat;
+    leftLegObj.s1.visible = !legLTorn;
+    leftLegObj.s2.visible = !legLTorn;
+    leftLegObj.boxerLeg.visible = legLTorn;
+
+    // Right leg clothing (white boxer half + bare skin leg & barefoot if torn!)
+    rightLegObj.thigh.material = legRTorn ? skinMat : clothesTorn ? tornPantsMat : pantsMat;
+    rightLegObj.boot.material = legRTorn ? skinMat : bootMat;
+    rightLegObj.s1.visible = !legRTorn;
+    rightLegObj.s2.visible = !legRTorn;
+    rightLegObj.boxerLeg.visible = legRTorn;
 
     // Titan Shifter face marks (Eren-style red streaks under eyes & brows)
     const mo = THREE.MathUtils.clamp(shifterMarksOpacity, 0, 1);
@@ -1413,13 +1576,13 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     headGroup.visible = hasUpperTorso && hasHead;
     leftArm.visible = hasUpperTorso && hasLeftArm;
     rightArm.visible = hasUpperTorso && hasRightArm;
-    waistBelt.visible = hasLowerTorso;
+    waistBelt.visible = hasLowerTorso && !showFullBoxerBand;
     leftLeg.visible = hasLowerTorso && hasLeftLeg;
     rightLeg.visible = hasLowerTorso && hasRightLeg;
     odm.visible = showGear && hasUpperTorso && hasLowerTorso;
-    shStrapL.visible = showGear;
-    shStrapR.visible = showGear;
-    bellyBelt.visible = showGear;
+    shStrapL.visible = showGear && !bothArmsTorn;
+    shStrapR.visible = showGear && !bothArmsTorn;
+    bellyBelt.visible = showGear && !bothArmsTorn && !lowerTorn;
 
     // Regenerating red-flesh stumps growing gradually during 10s Shifter recovery
     const rLA = regenProgress?.leftArm ?? 0;
@@ -2026,7 +2189,115 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       }
     }
 
-    const k = sliding || megadashing || isDodging ? 22 : dead || !hasUpperTorso ? 16 : 14;
+    const pMode = pilotMode;
+    const pPull = THREE.MathUtils.clamp(pilotPull, 0, 1);
+    if (pMode === 'inside') {
+      // Embedded upright Attack on Titan shifter cockpit pose (matching anime reference shots!)
+      const pBreath = Math.sin(time * 2.8);
+      const pSway = Math.sin(time * 1.45);
+      const moveIntensity = THREE.MathUtils.clamp(speed / 28, 0, 1);
+      const pShake = Math.sin(time * 10.0) * 0.025 * moveIntensity;
+      targetBodyY = pBreath * 0.025 + pShake;
+      targetBodyZ = 0;
+      targetPitch = -0.04 + pBreath * 0.018;
+      targetUpperPitch = 0.03 + pBreath * 0.02;
+      targetUpperYaw = pSway * 0.025;
+      targetYaw = 0;
+      targetRoll = pSway * 0.018;
+      // Arms held straight down closely at sides (embedded inside the tight muscular nape!)
+      tLAx = 0.04;
+      tRAx = 0.04;
+      tLAy = 0;
+      tRAy = 0;
+      tLAz = -0.1;
+      tRAz = 0.1;
+      // Legs straight & slightly tucked down
+      tLLx = 0.08;
+      tRLx = 0.04;
+      tLLz = -0.03;
+      tRLz = 0.03;
+      // Intense focused gaze directly forward into the glowing tendon cocoon
+      tHx = -0.06 - moveIntensity * 0.04 + pBreath * 0.02;
+      tHy = pSway * 0.035;
+      tHz = 0;
+    } else if (pMode === 'peek') {
+      // Partial exit (G): legs remain tucked INSIDE nape flesh, body faces the back of the Titan's head!
+      const pBreath = Math.sin(time * 2.5);
+      targetBodyY = 0.04 + pBreath * 0.02;
+      targetBodyZ = 0;
+      targetPitch = -0.22;
+      targetUpperPitch = 0.12 + pBreath * 0.02;
+      targetUpperYaw = 0;
+      targetYaw = 0;
+      targetRoll = Math.sin(time * 1.6) * 0.025;
+      // Hands resting forward gripping the parted flesh rim while watching ahead
+      tLAx = 1.24 + pBreath * 0.03;
+      tRAx = 1.24 + pBreath * 0.03;
+      tLAy = 0.18;
+      tRAy = -0.18;
+      tLAz = -0.46;
+      tRAz = 0.46;
+      // Legs stayed tucked securely inside the nape cavity
+      tLLx = 0.35;
+      tRLx = 0.32;
+      tLLz = -0.06;
+      tRLz = 0.06;
+      // Looking steadily forward at the Titan's head
+      tHx = -0.24;
+      tHy = Math.sin(time * 1.1) * 0.05;
+      tHz = 0;
+    } else if (pMode === 'emerge') {
+      // Stage 1 of full exit: player faces Titan's head & pushes torso upward out of the nape (legs still tucked!)
+      const struggle = Math.sin(time * 11.0) * 0.05 * (1 - pPull * 0.6);
+      targetBodyY = pPull * 0.2;
+      targetBodyZ = 0;
+      targetPitch = THREE.MathUtils.lerp(-0.28, -0.12, pPull);
+      targetUpperPitch = 0.16;
+      targetUpperYaw = struggle;
+      targetYaw = 0;
+      targetRoll = struggle * 0.8;
+      tLAx = THREE.MathUtils.lerp(1.42, 0.72, pPull);
+      tRAx = THREE.MathUtils.lerp(1.42, 0.72, pPull);
+      tLAy = 0.15;
+      tRAy = -0.15;
+      tLAz = -0.52;
+      tRAz = 0.52;
+      // Legs remain straight/slightly tucked down inside the nape flesh!
+      tLLx = 0.18 + struggle * 0.8;
+      tRLx = 0.14 - struggle * 0.8;
+      tLLz = -0.05;
+      tRLz = 0.05;
+      tHx = -0.28; // Eyes fixed on Titan's head!
+      tHy = 0;
+      tHz = 0;
+    } else if (pMode === 'emergeLegs') {
+      // Stage 2 of full exit: player pulls legs cleanly OUT of the muscular chamber and readies to jump off!
+      const tuck = Math.sin(pPull * Math.PI);
+      targetBodyY = 0.15 + tuck * 0.22;
+      targetBodyZ = 0;
+      targetPitch = THREE.MathUtils.lerp(-0.12, 0.12, pPull);
+      targetUpperPitch = THREE.MathUtils.lerp(0.14, -0.12, pPull);
+      targetUpperYaw = 0;
+      targetYaw = 0;
+      targetRoll = 0;
+      // Hands push off the nape flesh edge
+      tLAx = THREE.MathUtils.lerp(0.72, -0.35, pPull);
+      tRAx = THREE.MathUtils.lerp(0.72, -0.35, pPull);
+      tLAz = -0.45;
+      tRAz = 0.45;
+      // Legs draw sharply upward & swing clear of the flesh opening!
+      tLLx = 0.95 * tuck + 0.15 * (1 - tuck);
+      tRLx = 0.78 * tuck - 0.15 * (1 - tuck);
+      tLLz = -0.1;
+      tRLz = 0.1;
+      tHx = THREE.MathUtils.lerp(-0.24, 0.06, pPull); // Watches Titan's head right up until leaping free
+      tHy = 0;
+      tHz = 0;
+    }
+
+    headGroup.visible = hasHead && !hideHead;
+
+    const k = pMode !== 'none' ? 18 : sliding || megadashing || isDodging ? 22 : dead || !hasUpperTorso ? 16 : 14;
 
     // Use YXZ order while crawling so horizontal spins rotate around world vertical Y without dipping into the floor
     body.rotation.order = !dead && (crawling || lowerTorsoFatalCrawl) ? 'YXZ' : 'XYZ';

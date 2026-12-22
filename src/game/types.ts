@@ -1,6 +1,9 @@
 export type GrappleMode = 'hold' | 'toggle';
 export type WeaponMode = 'swords' | 'spears';
 export type CharacterRole = 'human' | 'shifter';
+export type CameraViewMode = 'third' | 'first' | 'inside';
+export type TitanCombatMode = 'combat' | 'grab';
+export type TitanAttackAction = 'none' | 'punchR' | 'punchL' | 'kickL' | 'kickR' | 'grab';
 
 export type TitanPhase =
   | 'human'
@@ -10,6 +13,9 @@ export type TitanPhase =
   | 'forming'
   | 'roaring'
   | 'titan'
+  | 'napePeek'
+  | 'fallingExit'
+  | 'explodeExit'
   | 'kneeling'
   | 'emerging'
   | 'cooldown';
@@ -68,6 +74,23 @@ export type BodyPartKey =
   | 'leftLeg'
   | 'rightLeg';
 
+export type TitanPartKey =
+  | 'head'
+  | 'upperTorso'
+  | 'lowerTorso'
+  | 'leftUpperArm'
+  | 'leftLowerArm'
+  | 'leftHand'
+  | 'rightUpperArm'
+  | 'rightLowerArm'
+  | 'rightHand'
+  | 'leftUpperLeg'
+  | 'leftLowerLeg'
+  | 'leftFoot'
+  | 'rightUpperLeg'
+  | 'rightLowerLeg'
+  | 'rightFoot';
+
 export type PartState = 'ok' | 'damaged' | 'severed' | 'bandaged' | 'regenerating';
 
 export interface BodyPartStatus {
@@ -77,13 +100,25 @@ export interface BodyPartStatus {
 }
 
 export type BodyPartsMap = Record<BodyPartKey, BodyPartStatus>;
+export type TitanPartsMap = Record<TitanPartKey, BodyPartStatus>;
 
 export interface HudSnapshot {
   started: boolean;
   role: CharacterRole;
+  camViewMode: CameraViewMode;
   titanPhase: TitanPhase;
-  titanCooldown: number; // seconds left in 10s recovery window
+  titanHp: number; // 0..100
+  titanCooldown: number; // seconds left in 20s recovery window
   titanRegenerating: boolean;
+  titanFreeFalling: boolean;
+  titanNapePeek: boolean;
+  titanTripping: boolean;
+  titanCrawling: boolean;
+  titanLimping: boolean;
+  titanCombatMode: TitanCombatMode;
+  titanBlocking: boolean;
+  titanWaitForLandJump: boolean;
+  yellowFlash: number; // 0..1 golden lightning strike screen glow
   shifterMarksActive: boolean;
   clothesTorn: boolean;
   nearClothingStation: boolean;
@@ -139,4 +174,8 @@ export interface HudSnapshot {
   canLeftWeapon: boolean;
   canRightWeapon: boolean;
   bodyParts: BodyPartsMap;
+  titanParts: TitanPartsMap;
+  titanRegenSeconds: Partial<Record<TitanPartKey, number>>;
+  titanRegenProgress: Partial<Record<TitanPartKey, number>>;
+  titanRegenWaiting: Partial<Record<TitanPartKey, boolean>>;
 }

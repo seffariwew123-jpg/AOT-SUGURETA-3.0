@@ -24,6 +24,7 @@ export class OdmAudio {
   private spearFireBuf: AudioBuffer | null = null;
   private spearLaunchBuf: AudioBuffer | null = null;
   private rpgBlastBuf: AudioBuffer | null = null;
+  private thunderBuf: AudioBuffer | null = null;
 
   // Continuous loop nodes
   private gasGain: GainNode | null = null;
@@ -61,19 +62,19 @@ export class OdmAudio {
     }
   }
 
-  private silenceAll() {
+  public silenceAll() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this.gasGain?.gain.setTargetAtTime(0, t, 0.025);
-    this.gasLowGain?.gain.setTargetAtTime(0, t, 0.025);
-    this.windGain?.gain.setTargetAtTime(0, t, 0.04);
-    this.fallGain?.gain.setTargetAtTime(0, t, 0.04);
-    this.wireOutGain?.gain.setTargetAtTime(0, t, 0.02);
-    this.wireOutToneGain?.gain.setTargetAtTime(0, t, 0.02);
-    this.wireReelGain?.gain.setTargetAtTime(0, t, 0.025);
-    this.wireReelToneGain?.gain.setTargetAtTime(0, t, 0.025);
-    this.slideGain?.gain.setTargetAtTime(0, t, 0.03);
-    this.slideMetalGain?.gain.setTargetAtTime(0, t, 0.03);
+    this.gasGain?.gain.setTargetAtTime(0, t, 0.015);
+    this.gasLowGain?.gain.setTargetAtTime(0, t, 0.015);
+    this.windGain?.gain.setTargetAtTime(0, t, 0.03);
+    this.fallGain?.gain.setTargetAtTime(0, t, 0.025);
+    this.wireOutGain?.gain.setTargetAtTime(0, t, 0.015);
+    this.wireOutToneGain?.gain.setTargetAtTime(0, t, 0.015);
+    this.wireReelGain?.gain.setTargetAtTime(0, t, 0.02);
+    this.wireReelToneGain?.gain.setTargetAtTime(0, t, 0.02);
+    this.slideGain?.gain.setTargetAtTime(0, t, 0.02);
+    this.slideMetalGain?.gain.setTargetAtTime(0, t, 0.02);
   }
 
   unlock() {
@@ -129,6 +130,7 @@ export class OdmAudio {
       this.spearFireBuf = this.buildRocketFireBuffer(sr);
       this.spearLaunchBuf = this.buildRocketLaunchBuffer(sr);
       this.rpgBlastBuf = this.buildRpgBlastBuffer(sr);
+      this.thunderBuf = this.buildThunderStrikeBuffer(sr);
 
       // 1. Soft silky gas steam layer (softer & smoother, not harsh!)
       const gasSrc = this.ctx.createBufferSource();
@@ -348,9 +350,9 @@ export class OdmAudio {
 
     const t = this.ctx.currentTime;
 
-    // Soft smooth gas boost hiss (gentle & snappy, NOT loud/annoying!)
-    this.gasGain.gain.setTargetAtTime(state.gasBoosting ? 0.068 : 0, t, 0.025);
-    this.gasLowGain.gain.setTargetAtTime(state.gasBoosting ? 0.095 : 0, t, 0.028);
+    // Soft smooth gas boost hiss (gentle & snappy, cuts off instantly!)
+    this.gasGain.gain.setTargetAtTime(state.gasBoosting ? 0.068 : 0, t, state.gasBoosting ? 0.02 : 0.012);
+    this.gasLowGain.gain.setTargetAtTime(state.gasBoosting ? 0.095 : 0, t, state.gasBoosting ? 0.024 : 0.012);
 
     // 5A. Continuous BRAIDED STEEL WIRE flying OUT until latch or retract
     if (this.wireOutGain && this.wireOutToneGain) {
@@ -385,27 +387,27 @@ export class OdmAudio {
     // Ground slide foley scaled cleanly to horizontal speed (grit + light spark/metal skim)
     if (this.slideGain && this.slideMetalGain) {
       const sl = state.sliding ? Math.max(0, Math.min(1, state.slideSpeed / 85)) : 0;
-      this.slideGain.gain.setTargetAtTime(state.sliding ? 0.028 + sl * 0.065 : 0, t, 0.03);
-      this.slideMetalGain.gain.setTargetAtTime(state.sliding ? 0.008 + sl * 0.02 : 0, t, 0.03);
+      this.slideGain.gain.setTargetAtTime(state.sliding ? 0.028 + sl * 0.065 : 0, t, state.sliding ? 0.03 : 0.015);
+      this.slideMetalGain.gain.setTargetAtTime(state.sliding ? 0.008 + sl * 0.02 : 0, t, state.sliding ? 0.03 : 0.015);
     }
 
     // Wind rush: COMPLETELY OFF while walking, running, or slow moving (< 55 m/s)!
     const wn = state.freeFalling
       ? 0
       : Math.max(0, Math.min(1, (state.speed - 55) / 100));
-    this.windGain.gain.setTargetAtTime(wn * wn * 0.068, t, 0.06);
-    this.windFilter.frequency.setTargetAtTime(280 + wn * 820, t, 0.07);
+    this.windGain.gain.setTargetAtTime(wn * wn * 0.068, t, 0.05);
+    this.windFilter.frequency.setTargetAtTime(280 + wn * 820, t, 0.06);
 
-    // FreeFall air rush: louder & sharper when diving head-first, softer & calmer when open!
+    // FreeFall air rush: louder & sharper when diving head-first, instant quiet cutoff on landing!
     if (this.fallGain && this.fallFilter) {
       if (state.freeFalling) {
         const d = Math.max(0, Math.min(1, state.freeFallDive));
         const targetGain = 0.028 + d * 0.088;
         const targetFreq = 320 + d * 740;
-        this.fallGain.gain.setTargetAtTime(targetGain, t, 0.055);
-        this.fallFilter.frequency.setTargetAtTime(targetFreq, t, 0.06);
+        this.fallGain.gain.setTargetAtTime(targetGain, t, 0.045);
+        this.fallFilter.frequency.setTargetAtTime(targetFreq, t, 0.05);
       } else {
-        this.fallGain.gain.setTargetAtTime(0, t, 0.05);
+        this.fallGain.gain.setTargetAtTime(0, t, 0.018);
       }
     }
   }
@@ -1088,91 +1090,144 @@ export class OdmAudio {
     crunch.stop(t + 0.1);
   }
 
-  /** High-voltage crackling arc zap (bite sparks & charging aura) */
+  /**
+   * Sample-level realistic atmospheric lightning strike & rolling storm thunder (4.8s):
+   * - Sharp violent sky-tearing electrical rip (0..0.18s)
+   * - Deep irregular air-displacement pressure boom (no cartoon sine drop!)
+   * - Multi-peak distant cloud/mountain rolling thunder echoes tapering smoothly over ~4.8s
+   */
+  private buildThunderStrikeBuffer(sr: number): AudioBuffer {
+    const dur = 4.8;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx!.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+
+    let lpSub = 0;
+    let lpLow = 0;
+    let lpMid = 0;
+    let rollWalk = 0.65;
+    let pA = 0;
+    let pB = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const w = Math.random() * 2 - 1;
+
+      // 1. Sharp sky-splitting crack front (brief asymmetric air tear)
+      const crackEnv =
+        Math.exp(-t / 0.028) +
+        0.55 * Math.exp(-Math.pow((t - 0.065) / 0.022, 2)) +
+        0.35 * Math.exp(-Math.pow((t - 0.135) / 0.032, 2));
+      const crack = w * crackEnv * 0.78;
+
+      // 2. Heavy physical pressure clap (irregular low-frequency compression waves)
+      pA += (2 * Math.PI * (28 + 26 * Math.exp(-t / 0.16) + lpSub * 14)) / sr;
+      pB += (2 * Math.PI * (44 + 22 * Math.exp(-t / 0.11))) / sr;
+      const boomEnv = Math.min(1, t / 0.008) * Math.exp(-t / 0.52);
+      const pressure = (Math.sin(pA) * 0.6 + Math.sin(pB + w * 0.3) * 0.35) * boomEnv * 0.85;
+
+      // 3. Organic multi-peak rolling thunder swells across clouds/terrain
+      rollWalk += (Math.random() * 2 - 1) * 0.028 - (rollWalk - 0.58) * 0.0009;
+      rollWalk = Math.max(0.2, Math.min(1.15, rollWalk));
+      const swell =
+        0.9 * Math.exp(-t / 0.9) +
+        0.65 * Math.exp(-Math.pow((t - 0.82) / 0.42, 2)) +
+        0.55 * Math.exp(-Math.pow((t - 1.65) / 0.58, 2)) +
+        0.38 * Math.exp(-Math.pow((t - 2.65) / 0.68, 2)) +
+        0.2 * Math.exp(-Math.pow((t - 3.6) / 0.75, 2));
+
+      // Progressively darken filter cutoff as distant thunder rolls away
+      const distDark = Math.exp(-t / 1.85);
+      lpSub += (w - lpSub) * (0.006 + 0.01 * distDark);
+      lpLow += (w - lpLow) * (0.016 + 0.048 * distDark);
+      lpMid += (w - lpMid) * (0.05 + 0.22 * distDark);
+
+      const rumble = (lpSub * 2.9 + (lpLow - lpSub) * 2.3 + (lpMid - lpLow) * 1.1) * rollWalk * swell;
+      const fadeEnd = Math.min(1, (dur - t) / 0.35);
+      const raw = (crack + pressure + rumble) * fadeEnd;
+      d[i] = Math.tanh((raw + 0.14 * raw * Math.abs(raw)) * 1.25);
+    }
+
+    // Scattered crisp secondary leader snaps in the first 0.32s
+    for (let k = 0; k < 28; k++) {
+      const tt = Math.pow(Math.random(), 1.65) * 0.32;
+      const start = Math.floor(tt * sr);
+      const popLen = 18 + Math.floor(Math.random() * 85);
+      const amp = (0.14 + Math.random() * 0.32) * Math.exp(-tt / 0.18);
+      for (let j = 0; j < popLen && start + j < len; j++) {
+        d[start + j] += (Math.random() * 2 - 1) * Math.exp(-j / (popLen * 0.22)) * amp;
+      }
+    }
+
+    this.normalizeBuffer(buf, 0.94);
+    return buf;
+  }
+
+  /** Authentic stochastic high-voltage arcing snap & plasma sizzle (no robotic oscillator buzz!) */
   playElectricCrackle(intensity = 0.7) {
-    if (!this.enabled || !this.ctx || !this.whiteBuf) return;
+    if (!this.enabled || !this.ctx || !this.whiteBuf || !this.pinkBuf) return;
     const t = this.ctx.currentTime;
-    const v = Math.min(0.24, Math.max(0.04, intensity * 0.16));
+    const lvl = Math.min(0.24, Math.max(0.04, intensity * 0.19));
+
+    // Irregular cluster of crisp micro-discharge snaps
+    const snaps = 2 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < snaps; i++) {
+      const off = i * (0.014 + Math.random() * 0.032);
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.whiteBuf;
+      src.playbackRate.value = 0.75 + Math.random() * 0.7;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(1400 + Math.random() * 2400, t + off);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2400 + Math.random() * 3600, t + off);
+      bp.Q.value = 1.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t + off);
+      g.gain.linearRampToValueAtTime(lvl * (0.6 + Math.random() * 0.55), t + off + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.001, t + off + 0.02 + Math.random() * 0.028);
+      src.connect(hp);
+      hp.connect(bp);
+      bp.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(t + off);
+      src.stop(t + off + 0.06);
+    }
+
+    // Subtle crisp low air-pop under larger arcs
+    if (intensity > 0.55) {
+      const pop = this.ctx.createBufferSource();
+      pop.buffer = this.pinkBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'bandpass';
+      lp.frequency.setValueAtTime(220 + Math.random() * 140, t);
+      lp.Q.value = 0.8;
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(lvl * 0.42, t);
+      pg.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+      pop.connect(lp);
+      lp.connect(pg);
+      pg.connect(this.ctx.destination);
+      pop.start(t);
+      pop.stop(t + 0.1);
+    }
+  }
+
+  /** Massive realistic sky-to-ground Titan thunderclap & rolling storm echo */
+  playTitanLightningStrike() {
+    if (!this.enabled || !this.ctx || !this.thunderBuf) return;
+    const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
-    src.buffer = this.whiteBuf;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(2200 + Math.random() * 2400, t);
-    bp.Q.value = 3.8;
+    src.buffer = this.thunderBuf;
+    src.playbackRate.value = 0.96 + Math.random() * 0.08;
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(v, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.075 + Math.random() * 0.05);
-    src.connect(bp);
-    bp.connect(g);
+    g.gain.value = 0.62;
+    src.connect(g);
     g.connect(this.ctx.destination);
     src.start(t);
-    src.stop(t + 0.14);
-
-    // Subtle sharp buzz harmonic
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(110 + Math.random() * 90, t);
-    const og = this.ctx.createGain();
-    og.gain.setValueAtTime(v * 0.25, t);
-    og.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
-    osc.connect(og);
-    og.connect(this.ctx.destination);
-    osc.start(t);
-    osc.stop(t + 0.07);
   }
 
-  /** Massive sky-to-ground Titan lightning strike + rolling thunderclap */
-  playTitanLightningStrike() {
-    if (!this.enabled || !this.ctx || !this.brownBuf || !this.whiteBuf) return;
-    const t = this.ctx.currentTime;
-
-    // 1. Blinding crack snap
-    const snap = this.ctx.createBufferSource();
-    snap.buffer = this.whiteBuf;
-    const sf = this.ctx.createBiquadFilter();
-    sf.type = 'highpass';
-    sf.frequency.value = 900;
-    const sg = this.ctx.createGain();
-    sg.gain.setValueAtTime(0.45, t);
-    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-    snap.connect(sf);
-    sf.connect(sg);
-    sg.connect(this.ctx.destination);
-    snap.start(t);
-    snap.stop(t + 0.24);
-
-    // 2. Massive sub-bass impact drop
-    const sub = this.ctx.createOscillator();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(135, t);
-    sub.frequency.exponentialRampToValueAtTime(28, t + 0.72);
-    const subG = this.ctx.createGain();
-    subG.gain.setValueAtTime(0.48, t);
-    subG.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
-    sub.connect(subG);
-    subG.connect(this.ctx.destination);
-    sub.start(t);
-    sub.stop(t + 0.9);
-
-    // 3. Long rolling storm thunder tail
-    const thunder = this.ctx.createBufferSource();
-    thunder.buffer = this.brownBuf;
-    const tf = this.ctx.createBiquadFilter();
-    tf.type = 'lowpass';
-    tf.frequency.setValueAtTime(520, t);
-    tf.frequency.exponentialRampToValueAtTime(95, t + 2.2);
-    const tg = this.ctx.createGain();
-    tg.gain.setValueAtTime(0.001, t);
-    tg.gain.linearRampToValueAtTime(0.42, t + 0.04);
-    tg.gain.exponentialRampToValueAtTime(0.001, t + 2.35);
-    thunder.connect(tf);
-    tf.connect(tg);
-    tg.connect(this.ctx.destination);
-    thunder.start(t);
-    thunder.stop(t + 2.4);
-  }
-
-  /** Rising bone/flesh organic formation swell */
+  /** Rising bone/flesh organic formation swell + continuous thunder pillar hum */
   playTitanForming() {
     if (!this.enabled || !this.ctx || !this.brownBuf || !this.pinkBuf) return;
     const t = this.ctx.currentTime;
@@ -1180,88 +1235,120 @@ export class OdmAudio {
     rumble.buffer = this.brownBuf;
     const rf = this.ctx.createBiquadFilter();
     rf.type = 'lowpass';
-    rf.frequency.setValueAtTime(120, t);
-    rf.frequency.exponentialRampToValueAtTime(420, t + 1.5);
-    rf.frequency.exponentialRampToValueAtTime(160, t + 2.4);
+    rf.frequency.setValueAtTime(140, t);
+    rf.frequency.exponentialRampToValueAtTime(480, t + 1.5);
+    rf.frequency.exponentialRampToValueAtTime(180, t + 2.6);
     const rg = this.ctx.createGain();
     rg.gain.setValueAtTime(0.001, t);
-    rg.gain.linearRampToValueAtTime(0.28, t + 0.55);
-    rg.gain.exponentialRampToValueAtTime(0.001, t + 2.5);
+    rg.gain.linearRampToValueAtTime(0.32, t + 0.45);
+    rg.gain.exponentialRampToValueAtTime(0.001, t + 2.7);
     rumble.connect(rf);
     rf.connect(rg);
     rg.connect(this.ctx.destination);
     rumble.start(t);
-    rumble.stop(t + 2.55);
+    rumble.stop(t + 2.75);
 
     const hiss = this.ctx.createBufferSource();
     hiss.buffer = this.pinkBuf;
     const hf = this.ctx.createBiquadFilter();
     hf.type = 'bandpass';
-    hf.frequency.setValueAtTime(480, t);
-    hf.frequency.exponentialRampToValueAtTime(1450, t + 1.8);
-    hf.Q.value = 0.7;
+    hf.frequency.setValueAtTime(520, t);
+    hf.frequency.exponentialRampToValueAtTime(1650, t + 2.0);
+    hf.Q.value = 0.65;
     const hg = this.ctx.createGain();
     hg.gain.setValueAtTime(0.001, t);
-    hg.gain.linearRampToValueAtTime(0.11, t + 0.8);
-    hg.gain.exponentialRampToValueAtTime(0.001, t + 2.3);
+    hg.gain.linearRampToValueAtTime(0.14, t + 0.7);
+    hg.gain.exponentialRampToValueAtTime(0.001, t + 2.6);
     hiss.connect(hf);
     hf.connect(hg);
     hg.connect(this.ctx.destination);
     hiss.start(t);
-    hiss.stop(t + 2.35);
+    hiss.stop(t + 2.65);
   }
 
-  /** Deep monstrous Attack Titan roar! */
+  /** Long sustained monstrous Attack Titan scream/roar (~2.25s!) */
   playTitanRoar() {
     if (!this.enabled || !this.ctx || !this.pinkBuf || !this.brownBuf) return;
     const t = this.ctx.currentTime;
-    const dur = 1.65;
+    const dur = 2.25;
 
-    // Twin detuned sawtooth vocal cords through vocal formant filter
-    for (const freq of [68, 72.5, 134]) {
+    // Sustained layered vocal cord growl + shrieking formant scream
+    const freqs = [62, 66.5, 126, 188];
+    for (const freq of freqs) {
       const osc = this.ctx.createOscillator();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq * 1.15, t);
-      osc.frequency.exponentialRampToValueAtTime(freq * 1.48, t + 0.22);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.72, t + dur);
+      osc.frequency.setValueAtTime(freq * 1.1, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.62, t + 0.28);
+      osc.frequency.linearRampToValueAtTime(freq * 1.5, t + 1.45);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.68, t + dur);
+
+      const vib = this.ctx.createOscillator();
+      vib.type = 'sine';
+      vib.frequency.value = 18 + Math.random() * 6;
+      const vibG = this.ctx.createGain();
+      vibG.gain.value = freq * 0.04;
+      vib.connect(vibG);
+      vibG.connect(osc.frequency);
 
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(360, t);
-      bp.frequency.exponentialRampToValueAtTime(840, t + 0.24);
-      bp.frequency.exponentialRampToValueAtTime(280, t + dur);
-      bp.Q.value = 2.4;
+      bp.frequency.setValueAtTime(340, t);
+      bp.frequency.exponentialRampToValueAtTime(980, t + 0.3);
+      bp.frequency.linearRampToValueAtTime(840, t + 1.45);
+      bp.frequency.exponentialRampToValueAtTime(240, t + dur);
+      bp.Q.value = 2.2;
 
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(freq > 100 ? 0.14 : 0.22, t + 0.12);
+      g.gain.linearRampToValueAtTime(freq > 140 ? 0.1 : freq > 100 ? 0.14 : 0.24, t + 0.18);
+      g.gain.linearRampToValueAtTime(freq > 140 ? 0.08 : 0.2, t + 1.45);
       g.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
       osc.connect(bp);
       bp.connect(g);
       g.connect(this.ctx.destination);
       osc.start(t);
-      osc.stop(t + dur + 0.05);
+      vib.start(t);
+      osc.stop(t + dur + 0.06);
+      vib.stop(t + dur + 0.06);
     }
 
-    // Raw breathy scream texture
+    // Raw roaring air blast texture sustained across full 2.25s
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.pinkBuf;
     const nf = this.ctx.createBiquadFilter();
     nf.type = 'bandpass';
-    nf.frequency.setValueAtTime(620, t);
-    nf.frequency.exponentialRampToValueAtTime(1180, t + 0.25);
-    nf.frequency.exponentialRampToValueAtTime(380, t + dur);
-    nf.Q.value = 0.85;
+    nf.frequency.setValueAtTime(640, t);
+    nf.frequency.exponentialRampToValueAtTime(1320, t + 0.3);
+    nf.frequency.linearRampToValueAtTime(1060, t + 1.48);
+    nf.frequency.exponentialRampToValueAtTime(320, t + dur);
+    nf.Q.value = 0.8;
     const ng = this.ctx.createGain();
     ng.gain.setValueAtTime(0.001, t);
-    ng.gain.linearRampToValueAtTime(0.28, t + 0.14);
+    ng.gain.linearRampToValueAtTime(0.32, t + 0.2);
+    ng.gain.linearRampToValueAtTime(0.28, t + 1.48);
     ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
     noise.connect(nf);
     nf.connect(ng);
     ng.connect(this.ctx.destination);
     noise.start(t);
-    noise.stop(t + dur + 0.05);
+    noise.stop(t + dur + 0.06);
+
+    // Distant deep sub echo tail
+    const echo = this.ctx.createBufferSource();
+    echo.buffer = this.brownBuf;
+    const ef = this.ctx.createBiquadFilter();
+    ef.type = 'lowpass';
+    ef.frequency.value = 260;
+    const eg = this.ctx.createGain();
+    eg.gain.setValueAtTime(0.001, t + 0.25);
+    eg.gain.linearRampToValueAtTime(0.22, t + 0.7);
+    eg.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.65);
+    echo.connect(ef);
+    ef.connect(eg);
+    eg.connect(this.ctx.destination);
+    echo.start(t + 0.25);
+    echo.stop(t + dur + 0.7);
   }
 
   /** Heavy earth-shaking Titan footstep thud */
