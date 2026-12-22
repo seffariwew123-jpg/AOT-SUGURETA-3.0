@@ -3,7 +3,20 @@ export type WeaponMode = 'swords' | 'spears';
 export type CharacterRole = 'human' | 'shifter';
 export type CameraViewMode = 'third' | 'first' | 'inside';
 export type TitanCombatMode = 'combat' | 'grab';
-export type TitanAttackAction = 'none' | 'punchR' | 'punchL' | 'kickL' | 'kickR' | 'grab';
+export type GrabArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
+export type TitanAttackAction =
+  | 'none'
+  | 'punchR'
+  | 'punchL'
+  | 'kickL'
+  | 'kickR'
+  | 'grab'
+  | 'grabL'
+  | 'grabR'
+  | 'eatL'
+  | 'eatR'
+  | 'throwL'
+  | 'throwR';
 
 export type TitanPhase =
   | 'human'
@@ -178,4 +191,33 @@ export interface HudSnapshot {
   titanRegenSeconds: Partial<Record<TitanPartKey, number>>;
   titanRegenProgress: Partial<Record<TitanPartKey, number>>;
   titanRegenWaiting: Partial<Record<TitanPartKey, boolean>>;
+  titanKickCooldownL: number;
+  titanKickCooldownR: number;
+  titanHoldingTarget: 'none' | 'left' | 'right';
+  titanTargetNear: boolean;
+  titanTargetAlive: boolean;
+  titanCarcassHoldTimer: number;
+  playerGrabbed: boolean;
+  playerGrabHasBlade: boolean;
+  playerGrabHasSpear: boolean;
+  playerGrabQteCount: number;
+  playerGrabQteTotal: number;
+  playerGrabQteKey: GrabArrowKey;
+  playerGrabQteX: number;
+  playerGrabQteY: number;
+  playerGrabTrapTimer: number;
+  playerGrabTrapDuration: number;
+  titanFaceDamaged: boolean;
+  titanEyeHealTimer: number;
+  titanEyeHealDuration: number;
+  titanHardened: boolean;
+  titanHardeningTimer: number;
+  titanHardeningDuration: number;
+  titanHardeningBlockMsg: string;
+  titanRoarCooldown: number;
+  titanRoarActive: boolean;
+  titanRoarDistort: number;
+  titanCrystalStatueActive: boolean;
+  titanCrystalStatueTimer: number;
+  titanCrystalStatueShattering: boolean;
 }

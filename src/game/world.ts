@@ -451,39 +451,250 @@ export function buildWorld(_textures: TextureSet): WorldBuildResult {
   supplyFill.position.y = 0.04;
   station.add(supplyFill);
 
-  const crateGeo = new THREE.BoxGeometry(2.8, 1.35, 1.55);
-  geometries.push(crateGeo);
-  const crate = new THREE.Mesh(crateGeo, darkWoodMat);
-  crate.position.set(0, 0.675, 0);
-  station.add(crate);
+  // ── Upgraded Dual-Weapon Supply Platform ──
+  const depotPadGeo = new THREE.BoxGeometry(5.6, 0.16, 3.0);
+  geometries.push(depotPadGeo);
+  const depotPadMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.78, metalness: 0.25 });
+  materials.push(depotPadMat);
+  const depotPad = new THREE.Mesh(depotPadGeo, depotPadMat);
+  depotPad.position.set(0, 0.08, 0);
+  station.add(depotPad);
 
-  const lidTrimGeo = new THREE.BoxGeometry(2.92, 0.16, 1.66);
-  geometries.push(lidTrimGeo);
-  const lidTrim = new THREE.Mesh(lidTrimGeo, steelMat);
-  lidTrim.position.set(0, 1.38, 0);
-  station.add(lidTrim);
+  const trimStripMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.65, roughness: 0.3, metalness: 0.5 });
+  materials.push(trimStripMat);
+  const frontTrimGeo = new THREE.BoxGeometry(5.68, 0.08, 0.08);
+  geometries.push(frontTrimGeo);
+  const frontTrim = new THREE.Mesh(frontTrimGeo, trimStripMat);
+  frontTrim.position.set(0, 0.14, 1.52);
+  station.add(frontTrim);
 
-  const spareBladeGeo = new THREE.BoxGeometry(0.06, 1.15, 0.18);
-  geometries.push(spareBladeGeo);
-  for (const side of [-0.75, 0.75]) {
+  // Left Wing: Neat ODM Steel Blade Supply Chest & Angled Slotted Racks
+  const bladeChestGeo = new THREE.BoxGeometry(2.35, 1.05, 1.35);
+  geometries.push(bladeChestGeo);
+  const bladeChest = new THREE.Mesh(bladeChestGeo, darkWoodMat);
+  bladeChest.position.set(-1.35, 0.68, -0.15);
+  station.add(bladeChest);
+
+  const chestLidGeo = new THREE.BoxGeometry(2.46, 0.12, 1.44);
+  geometries.push(chestLidGeo);
+  const chestLid = new THREE.Mesh(chestLidGeo, steelMat);
+  chestLid.position.set(-1.35, 1.24, -0.15);
+  station.add(chestLid);
+
+  const rackFrameMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.75 });
+  // Exact materials matching player-held ODM blades in scout.ts
+  const odBladeBodyMat = new THREE.MeshStandardMaterial({ color: '#b8c0c8', roughness: 0.28, metalness: 0.85 });
+  const odBladeEdgeMat = new THREE.MeshStandardMaterial({ color: '#dce4ec', roughness: 0.16, metalness: 0.94 });
+  const odBladeSeamMat = new THREE.MeshBasicMaterial({ color: '#2b3138' });
+  materials.push(rackFrameMat, odBladeBodyMat, odBladeEdgeMat, odBladeSeamMat);
+
+  // Rear rail & front notched rail holding 2 neat rows of 6 authentic snap-off ODM blades
+  const bladeRailGeo = new THREE.BoxGeometry(2.15, 0.14, 0.12);
+  geometries.push(bladeRailGeo);
+  for (const rz of [-0.52, -0.02]) {
+    const rail = new THREE.Mesh(bladeRailGeo, rackFrameMat);
+    rail.position.set(-1.35, 1.38 + (rz < -0.25 ? 0.18 : 0), rz);
+    station.add(rail);
+  }
+  const rackPostGeo = new THREE.BoxGeometry(0.12, 0.56, 0.12);
+  geometries.push(rackPostGeo);
+  for (const px of [-2.36, -0.34]) {
+    for (const pz of [-0.52, -0.02]) {
+      const post = new THREE.Mesh(rackPostGeo, rackFrameMat);
+      post.position.set(px, 1.44, pz);
+      station.add(post);
+    }
+  }
+
+  // Exact geometry dimensions from scout.ts buildOdmSword() (8 snap-off segments + slanted chisel tip!)
+  const segLen = 0.2;
+  const segHeight = 0.125;
+  const segThick = 0.024;
+  const segBodyGeo = new THREE.BoxGeometry(segThick, segHeight, segLen - 0.006);
+  const segEdgeGeo = new THREE.BoxGeometry(segThick * 0.55, 0.03, segLen - 0.006);
+  const segSeamGeo = new THREE.BoxGeometry(segThick + 0.006, segHeight * 1.12, 0.012);
+  const tipShape = new THREE.Shape();
+  const hh = segHeight * 0.5;
+  tipShape.moveTo(0, -hh);
+  tipShape.lineTo(segLen * 1.18, hh);
+  tipShape.lineTo(0, hh);
+  tipShape.closePath();
+  const bladeTipGeo = new THREE.ExtrudeGeometry(tipShape, { depth: segThick, bevelEnabled: false });
+  bladeTipGeo.center();
+  bladeTipGeo.rotateY(Math.PI / 2);
+  geometries.push(segBodyGeo, segEdgeGeo, segSeamGeo, bladeTipGeo);
+
+  const buildAuthenticBlade = () => {
+    const g = new THREE.Group();
+    for (let s = 0; s < 8; s++) {
+      const zCenter = s * segLen + segLen * 0.5;
+      if (s < 7) {
+        const bodySeg = new THREE.Mesh(segBodyGeo, odBladeBodyMat);
+        bodySeg.position.set(0, 0, zCenter);
+        g.add(bodySeg);
+        const edgeSeg = new THREE.Mesh(segEdgeGeo, odBladeEdgeMat);
+        edgeSeg.position.set(0, -segHeight * 0.44, zCenter);
+        g.add(edgeSeg);
+        const seam = new THREE.Mesh(segSeamGeo, odBladeSeamMat);
+        seam.position.set(0, 0, zCenter + segLen * 0.49);
+        seam.rotation.x = 0.34;
+        g.add(seam);
+      } else {
+        const tipMesh = new THREE.Mesh(bladeTipGeo, odBladeEdgeMat);
+        tipMesh.position.set(0, 0, zCenter + segLen * 0.08);
+        g.add(tipMesh);
+      }
+    }
+    return g;
+  };
+
+  for (let row = 0; row < 2; row++) {
+    const rowZ = row === 0 ? -0.46 : 0.04;
+    const rowY = row === 0 ? 1.32 : 1.24;
     for (let i = 0; i < 6; i++) {
-      const b = new THREE.Mesh(spareBladeGeo, steelMat);
-      b.position.set(side + (i - 2.5) * 0.16, 1.9, 0);
-      b.rotation.z = side < 0 ? 0.06 : -0.06;
+      const bx = -2.1 + i * 0.3;
+      const b = buildAuthenticBlade();
+      b.position.set(bx, rowY, rowZ);
+      // Point blades straight up with slight forward lean matching AoT supply cases
+      b.rotation.x = -Math.PI / 2 + 0.16;
       station.add(b);
     }
   }
 
-  const beaconGeo = new THREE.CylinderGeometry(0.07, 0.07, 8, 8);
+  // Front gas canister trio neatly beside the blade chest
+  const gasCanGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.82, 12);
+  const gasCapGeo = new THREE.CylinderGeometry(0.09, 0.12, 0.12, 12);
+  geometries.push(gasCanGeo, gasCapGeo);
+  const gasMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.32, metalness: 0.85 });
+  materials.push(gasMat);
+  for (let g = 0; g < 3; g++) {
+    const cx = -2.05 + g * 0.34;
+    const can = new THREE.Mesh(gasCanGeo, gasMat);
+    can.position.set(cx, 0.57, 0.96);
+    station.add(can);
+    const cap = new THREE.Mesh(gasCapGeo, trimStripMat);
+    cap.position.set(cx, 1.02, 0.96);
+    station.add(cap);
+  }
+
+  // Right Wing: Dedicated Thunder Spear Cradle Rack (2 authentic 4-tube clusters = 8 player-identical spears!)
+  const spearBaseGeo = new THREE.BoxGeometry(2.35, 0.98, 1.35);
+  geometries.push(spearBaseGeo);
+  const spearBase = new THREE.Mesh(spearBaseGeo, darkWoodMat);
+  spearBase.position.set(1.35, 0.65, -0.15);
+  station.add(spearBase);
+
+  const spearBaseTrimGeo = new THREE.BoxGeometry(2.46, 0.11, 1.44);
+  geometries.push(spearBaseTrimGeo);
+  const spearBaseTrim = new THREE.Mesh(spearBaseTrimGeo, steelMat);
+  spearBaseTrim.position.set(1.35, 1.18, -0.15);
+  station.add(spearBaseTrim);
+
+  // Side steel cradle uprights holding the two 4-tube Thunder Spear racks horizontally
+  const cradleLegGeo = new THREE.BoxGeometry(0.11, 1.05, 0.14);
+  const cradleBarGeo = new THREE.BoxGeometry(0.12, 0.1, 1.25);
+  geometries.push(cradleLegGeo, cradleBarGeo);
+  for (const sx of [0.58, 2.12]) {
+    for (const sz of [-0.58, 0.28]) {
+      const leg = new THREE.Mesh(cradleLegGeo, rackFrameMat);
+      leg.position.set(sx, 1.72, sz);
+      station.add(leg);
+    }
+    for (const sy of [1.54, 1.98]) {
+      const bar = new THREE.Mesh(cradleBarGeo, rackFrameMat);
+      bar.position.set(sx, sy, -0.15);
+      station.add(bar);
+    }
+  }
+
+  // Exact materials & dimensions matching scout.ts buildThunderSpearRack()
+  const spearTubeMat = new THREE.MeshStandardMaterial({ color: '#9aa7b4', roughness: 0.3, metalness: 0.84 });
+  const spearTipMat = new THREE.MeshStandardMaterial({ color: '#6b7785', roughness: 0.32, metalness: 0.88 });
+  const spearBandMat = new THREE.MeshStandardMaterial({ color: '#2d333b', roughness: 0.48, metalness: 0.72 });
+  materials.push(spearTubeMat, spearTipMat, spearBandMat);
+
+  const spTubeGeo = new THREE.CylinderGeometry(0.044, 0.044, 2.85, 8);
+  const spRingGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.055, 8);
+  const spConeGeo = new THREE.ConeGeometry(0.048, 0.32, 8);
+  spConeGeo.rotateX(Math.PI);
+  const spBellGeo = new THREE.CylinderGeometry(0.046, 0.068, 0.22, 8);
+  const spBandGeo = new THREE.BoxGeometry(0.14, 0.16, 0.43);
+  geometries.push(spTubeGeo, spRingGeo, spConeGeo, spBellGeo, spBandGeo);
+
+  const spOffsets: Array<[number, number]> = [
+    [0, -0.145],
+    [0, -0.048],
+    [0, 0.048],
+    [0, 0.145],
+  ];
+
+  const buildAuthenticSpearCluster = () => {
+    const rack = new THREE.Group();
+    for (let i = 0; i < 4; i++) {
+      const [ox, oz] = spOffsets[i];
+      const sp = new THREE.Group();
+      sp.position.set(ox + (i === 1 || i === 2 ? 0.022 : 0), 0, oz);
+      const shaft = new THREE.Mesh(spTubeGeo, spearTubeMat);
+      sp.add(shaft);
+      const collar = new THREE.Mesh(spRingGeo, spearBandMat);
+      collar.position.y = -1.36;
+      sp.add(collar);
+      const warhead = new THREE.Mesh(spConeGeo, spearTipMat);
+      warhead.position.y = -1.56;
+      sp.add(warhead);
+      const nozzle = new THREE.Mesh(spBellGeo, spearTipMat);
+      nozzle.position.y = 1.5;
+      sp.add(nozzle);
+      rack.add(sp);
+    }
+    const bandFront = new THREE.Mesh(spBandGeo, spearBandMat);
+    bandFront.position.set(0.01, -0.34, 0);
+    rack.add(bandFront);
+    const bandMid = new THREE.Mesh(spBandGeo, spearBandMat);
+    bandMid.position.set(0.01, 0.16, 0);
+    rack.add(bandMid);
+    return rack;
+  };
+
+  for (let tier = 0; tier < 2; tier++) {
+    const ty = tier === 0 ? 1.66 : 2.1;
+    const cluster = buildAuthenticSpearCluster();
+    cluster.position.set(1.35, ty, -0.15);
+    // Lay cluster horizontally along X with conical warheads pointing right (+X) and exhaust bells left (-X)
+    cluster.rotation.z = Math.PI / 2;
+    station.add(cluster);
+  }
+
+  // Rear Canopy Posts & Clean Cyan Supply Header Sign Beam
+  const canopyPostGeo = new THREE.BoxGeometry(0.16, 3.05, 0.16);
+  geometries.push(canopyPostGeo);
+  for (const px of [-2.55, 2.55]) {
+    const post = new THREE.Mesh(canopyPostGeo, rackFrameMat);
+    post.position.set(px, 1.6, -1.05);
+    station.add(post);
+  }
+  const canopyBeamGeo = new THREE.BoxGeometry(5.32, 0.24, 0.24);
+  geometries.push(canopyBeamGeo);
+  const canopyBeam = new THREE.Mesh(canopyBeamGeo, rackFrameMat);
+  canopyBeam.position.set(0, 3.12, -1.05);
+  station.add(canopyBeam);
+
+  const glowBarGeo = new THREE.BoxGeometry(4.6, 0.08, 0.08);
+  geometries.push(glowBarGeo);
+  const glowBar = new THREE.Mesh(glowBarGeo, trimStripMat);
+  glowBar.position.set(0, 2.98, -0.94);
+  station.add(glowBar);
+
+  const beaconGeo = new THREE.CylinderGeometry(0.06, 0.06, 7.5, 8);
   geometries.push(beaconGeo);
   const beaconMat = new THREE.MeshBasicMaterial({
     color: '#7dd3fc',
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.36,
   });
   materials.push(beaconMat);
   const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-  beacon.position.set(0, 4.0, -0.75);
+  beacon.position.set(0, 4.9, -1.05);
   station.add(beacon);
 
   // ── Separate Medical / Bandage Station (Human mode) ──

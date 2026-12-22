@@ -1511,13 +1511,13 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     //  • Lost both legs -> full white boxer shorts + both bare legs/feet!
     //  • Lost left/right arm -> bare skin arm (no sleeve/cuff)
     //  • Lost both arms -> FULL outfit stripped (bare torso + bare arms + white boxers + bare legs/feet!)
-    //  • Lost lowerTorso -> cropped torn upper shirt + bare belly/waist + white boxers + bare legs/feet!
+    //  • Lost lowerTorso -> ONLY the lower part of the shirt/jacket is torn (croppedTorsoMats); pants, boots & waist belt stay intact!
     const armLTorn = Boolean(tornParts?.leftArm);
     const armRTorn = Boolean(tornParts?.rightArm);
     const bothArmsTorn = armLTorn && armRTorn;
     const lowerTorn = Boolean(tornParts?.lowerTorso);
-    const legLTorn = Boolean(tornParts?.leftLeg || lowerTorn || bothArmsTorn);
-    const legRTorn = Boolean(tornParts?.rightLeg || lowerTorn || bothArmsTorn);
+    const legLTorn = Boolean(tornParts?.leftLeg || bothArmsTorn);
+    const legRTorn = Boolean(tornParts?.rightLeg || bothArmsTorn);
     const bothLegsTorn = legLTorn && legRTorn;
 
     // Torso clothing swap
@@ -1531,8 +1531,8 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       torso.material = cleanTorsoMats;
     }
 
-    // White boxer waistband visible when wearing full boxers (both legs, lower torso, or both arms lost)
-    const showFullBoxerBand = bothLegsTorn || lowerTorn || bothArmsTorn;
+    // White boxer waistband visible when wearing full boxers (both legs or both arms lost)
+    const showFullBoxerBand = bothLegsTorn || bothArmsTorn;
     boxerWaist.visible = hasUpperTorso && showFullBoxerBand;
     boxerBand.visible = hasUpperTorso && showFullBoxerBand;
 

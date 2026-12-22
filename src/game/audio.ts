@@ -1266,11 +1266,11 @@ export class OdmAudio {
     hiss.stop(t + 2.65);
   }
 
-  /** Long sustained monstrous Attack Titan scream/roar (~2.25s!) */
-  playTitanRoar() {
+  /** Long sustained monstrous Attack Titan scream/roar (customizable duration!) */
+  playTitanRoar(dur = 2.25) {
     if (!this.enabled || !this.ctx || !this.pinkBuf || !this.brownBuf) return;
     const t = this.ctx.currentTime;
-    const dur = 2.25;
+    const holdEnd = dur * 0.68;
 
     // Sustained layered vocal cord growl + shrieking formant scream
     const freqs = [62, 66.5, 126, 188];
@@ -1279,7 +1279,7 @@ export class OdmAudio {
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(freq * 1.1, t);
       osc.frequency.exponentialRampToValueAtTime(freq * 1.62, t + 0.28);
-      osc.frequency.linearRampToValueAtTime(freq * 1.5, t + 1.45);
+      osc.frequency.linearRampToValueAtTime(freq * 1.5, t + holdEnd);
       osc.frequency.exponentialRampToValueAtTime(freq * 0.68, t + dur);
 
       const vib = this.ctx.createOscillator();
@@ -1294,14 +1294,14 @@ export class OdmAudio {
       bp.type = 'bandpass';
       bp.frequency.setValueAtTime(340, t);
       bp.frequency.exponentialRampToValueAtTime(980, t + 0.3);
-      bp.frequency.linearRampToValueAtTime(840, t + 1.45);
+      bp.frequency.linearRampToValueAtTime(840, t + holdEnd);
       bp.frequency.exponentialRampToValueAtTime(240, t + dur);
       bp.Q.value = 2.2;
 
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
       g.gain.linearRampToValueAtTime(freq > 140 ? 0.1 : freq > 100 ? 0.14 : 0.24, t + 0.18);
-      g.gain.linearRampToValueAtTime(freq > 140 ? 0.08 : 0.2, t + 1.45);
+      g.gain.linearRampToValueAtTime(freq > 140 ? 0.08 : 0.2, t + holdEnd);
       g.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
       osc.connect(bp);
@@ -1320,13 +1320,13 @@ export class OdmAudio {
     nf.type = 'bandpass';
     nf.frequency.setValueAtTime(640, t);
     nf.frequency.exponentialRampToValueAtTime(1320, t + 0.3);
-    nf.frequency.linearRampToValueAtTime(1060, t + 1.48);
+    nf.frequency.linearRampToValueAtTime(1060, t + holdEnd);
     nf.frequency.exponentialRampToValueAtTime(320, t + dur);
     nf.Q.value = 0.8;
     const ng = this.ctx.createGain();
     ng.gain.setValueAtTime(0.001, t);
     ng.gain.linearRampToValueAtTime(0.32, t + 0.2);
-    ng.gain.linearRampToValueAtTime(0.28, t + 1.48);
+    ng.gain.linearRampToValueAtTime(0.28, t + holdEnd);
     ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
     noise.connect(nf);
     nf.connect(ng);

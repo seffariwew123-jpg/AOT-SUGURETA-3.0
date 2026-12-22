@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, FlaskConical, Heart, Package, RotateCcw, Scissors, Shirt, SlidersHorizontal, Volume2, VolumeX, X, Zap } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, FlaskConical, Hand, Heart, Package, RotateCcw, Scissors, Shirt, SlidersHorizontal, UserCheck, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { OdmEngine } from './game/engine';
-import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, HudSnapshot, OdmTuning, PartState, TitanPartKey, TitanPartsMap } from './game/types';
+import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, GrabArrowKey, HudSnapshot, OdmTuning, PartState, TitanPartKey, TitanPartsMap } from './game/types';
 
 const INITIAL_BODY_PARTS: BodyPartsMap = {
   head: { hp: 100, maxHp: 100, state: 'ok' },
@@ -97,7 +97,7 @@ const INITIAL_HUD: HudSnapshot = {
   titanTripping: false,
   titanCrawling: false,
   titanLimping: false,
-  titanCombatMode: 'combat',
+  titanCombatMode: 'grab',
   titanBlocking: false,
   titanWaitForLandJump: false,
   yellowFlash: 0,
@@ -162,7 +162,50 @@ const INITIAL_HUD: HudSnapshot = {
   titanRegenSeconds: {},
   titanRegenProgress: {},
   titanRegenWaiting: {},
+  titanKickCooldownL: 0,
+  titanKickCooldownR: 0,
+  titanHoldingTarget: 'none',
+  titanTargetNear: false,
+  titanTargetAlive: true,
+  titanCarcassHoldTimer: 0,
+  playerGrabbed: false,
+  playerGrabHasBlade: false,
+  playerGrabHasSpear: false,
+  playerGrabQteCount: 0,
+  playerGrabQteTotal: 10,
+  playerGrabQteKey: 'ArrowUp',
+  playerGrabQteX: 0.5,
+  playerGrabQteY: 0.42,
+  playerGrabTrapTimer: 0,
+  playerGrabTrapDuration: 40,
+  titanFaceDamaged: false,
+  titanEyeHealTimer: 0,
+  titanEyeHealDuration: 10,
+  titanHardened: false,
+  titanHardeningTimer: 0,
+  titanHardeningDuration: 30,
+  titanHardeningBlockMsg: '',
+  titanRoarCooldown: 0,
+  titanRoarActive: false,
+  titanRoarDistort: 0,
+  titanCrystalStatueActive: false,
+  titanCrystalStatueTimer: 0,
+  titanCrystalStatueShattering: false,
 };
+
+function renderGrabArrowIcon(key: GrabArrowKey) {
+  if (key === 'ArrowUp') return <ArrowUp className="h-9 w-9" />;
+  if (key === 'ArrowDown') return <ArrowDown className="h-9 w-9" />;
+  if (key === 'ArrowLeft') return <ArrowLeft className="h-9 w-9" />;
+  return <ArrowRight className="h-9 w-9" />;
+}
+
+function getGrabArrowLabel(key: GrabArrowKey): string {
+  if (key === 'ArrowUp') return 'سهم علوي';
+  if (key === 'ArrowDown') return 'سهم سفلي';
+  if (key === 'ArrowLeft') return 'سهم أيسر';
+  return 'سهم أيمن';
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -235,7 +278,7 @@ export default function App() {
         />
       )}
 
-      {/* Top-Center Role Switcher: Human | Shifter */}
+      {/* Top-Center Role Switcher: Human | Attack */}
       {hud.started && (
         <div
           dir="ltr"
@@ -260,7 +303,7 @@ export default function App() {
             }`}
           >
             <Zap className="h-3.5 w-3.5" />
-            <span>Shifter</span>
+            <span>Attack</span>
           </button>
         </div>
       )}
@@ -473,25 +516,93 @@ export default function App() {
                   {hud.titanPhase === 'roaring' && 'زئير العملاق!'}
                   {hud.titanPhase === 'titan' && (
                     hud.titanFreeFalling
-                      ? 'سقوط حر! انظر للأسفل لتسريع الهبوط (+20%) · G خروج في الهواء'
+                      ? 'سقوط حر متسارع! انظر للأسفل لتسريع الهبوط · G خروج في الهواء'
                       : hud.titanBlocking
                         ? 'دفاع X (F)'
-                        : hud.titanCombatMode === 'combat'
-                          ? 'نمط القتال · R إمساك · M1 لكمة · Q/E ركلة · F دفاع · G خروج'
-                          : 'نمط الإمساك · R قتال · M1 إمساك · F دفاع · G خروج'
+                          : hud.titanCombatMode === 'combat'
+                          ? 'نمط القتال · M1 لكمة · Q/E ركلة · T تصلب · Z تجمد · X صراخ · R إمساك'
+                          : hud.titanHoldingTarget !== 'none'
+                            ? 'ممسك باللاعب · Q/E إنزال · M1 رمي · Y أكل · F تثبيت (40ث) · Z تجمد · X صراخ'
+                            : 'نمط الإمساك · Q/E إمساك يسار/يمين · R قتال · F تثبيت (40ث) · Z تجمد · X صراخ'
                   )}
-                  {hud.titanPhase === 'napePeek' && 'خروج جزئي من مؤخرة العنق · G دخول · F نزع التحول'}
+                  {hud.titanPhase === 'napePeek' && (
+                    hud.titanHoldingTarget !== 'none'
+                      ? 'خروج جزئي (اللاعب لا يزال ممسوكاً) · G دخول · F نزع وتثبيت 40ث'
+                      : 'خروج جزئي من مؤخرة العنق · G دخول · F نزع التحول'
+                  )}
                   {hud.titanPhase === 'fallingExit' && (
                     hud.titanWaitForLandJump
                       ? 'بانتظار الاصطدام بالأرض للقفز فوراً...'
                       : 'خروج جوي (G) · اضغط F للقفز عند الاصطدام أو G للدخول مجدداً'
                   )}
-                  {hud.titanPhase === 'explodeExit' && 'انفجر العملاق! جاري الخروج من الرأس والجذع...'}
+                  {hud.titanPhase === 'explodeExit' && 'انفجر العملاق! جاري الخروج للنجاة من الرأس والجذع...'}
                   {hud.titanPhase === 'kneeling' && 'ينزل العملاق على ركبتيه...'}
                   {hud.titanPhase === 'emerging' && 'شق مؤخرة العنق والخروج...'}
                   {hud.titanPhase === 'cooldown' && `تجدد وتبريد: ${hud.titanCooldown.toFixed(1)}ث`}
                 </span>
               </div>
+              {hud.titanHardened && (
+                <div className="flex items-center gap-2 rounded-md border border-sky-300/70 bg-sky-950/90 px-3 py-1 text-[11px] font-bold text-sky-100 shadow-[0_0_16px_rgba(56,189,248,0.4)]">
+                  <span>تصلب مفعّل (ضرر اللكمة ×2 · محمي ضد السيوف)</span>
+                  <span className="font-hud text-sky-300">{hud.titanHardeningTimer.toFixed(1)}s</span>
+                </div>
+              )}
+              {hud.titanHardeningBlockMsg && (
+                <div className="rounded-md border border-sky-300/60 bg-[rgba(8,28,44,0.92)] px-3 py-1 text-[11px] font-bold text-sky-200 shadow">
+                  {hud.titanHardeningBlockMsg}
+                </div>
+              )}
+              {hud.titanCrystalStatueActive && (
+                <div className={`flex items-center gap-2 rounded-md border px-3 py-1 text-[11px] font-bold shadow ${
+                  hud.titanCrystalStatueShattering
+                    ? 'border-sky-200 bg-sky-900/90 text-white animate-pulse'
+                    : 'border-sky-400/55 bg-sky-950/85 text-sky-200'
+                }`}>
+                  <span>
+                    {hud.titanCrystalStatueShattering
+                      ? 'يتشقق تمثال الكريستال وينهار الآن!'
+                      : `تمثال الكريستال متجمد (جدار صلب): ${hud.titanCrystalStatueTimer.toFixed(1)}s`}
+                  </span>
+                </div>
+              )}
+              {hud.titanRoarCooldown > 0 && hud.titanPhase === 'titan' && (
+                <div className="rounded border border-amber-400/40 bg-black/70 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                  تبريد الصراخ (X): {hud.titanRoarCooldown.toFixed(1)}s
+                </div>
+              )}
+              {hud.titanCarcassHoldTimer > 0 && (
+                <div className={`flex items-center gap-2 rounded-md border px-3 py-1 text-[11px] font-bold shadow ${
+                  hud.titanCarcassHoldTimer <= 10
+                    ? 'border-red-400/50 bg-red-950/85 text-red-200 animate-pulse'
+                    : 'border-cyan-400/45 bg-cyan-950/85 text-cyan-200'
+                }`}>
+                  <Hand className="h-3.5 w-3.5" />
+                  <span>
+                    {hud.titanCarcassHoldTimer <= 10
+                      ? `بدأ تحلل الجسد (${hud.titanCarcassHoldTimer.toFixed(1)}ث حتى انكسار الذراع)`
+                      : `جسد العملاق متماسك ومثبت: ${hud.titanCarcassHoldTimer.toFixed(1)}ث`}
+                  </span>
+                </div>
+              )}
+              {hud.titanPhase === 'titan' && hud.titanCombatMode === 'combat' && (hud.titanKickCooldownL > 0 || hud.titanKickCooldownR > 0) && (
+                <div className="flex items-center gap-2 text-[10px] font-bold">
+                  {hud.titanKickCooldownL > 0 && (
+                    <span className="rounded border border-sky-400/40 bg-black/70 px-2 py-0.5 text-sky-200">
+                      ركلة يسار (Q): {hud.titanKickCooldownL.toFixed(1)}ث
+                    </span>
+                  )}
+                  {hud.titanKickCooldownR > 0 && (
+                    <span className="rounded border border-sky-400/40 bg-black/70 px-2 py-0.5 text-sky-200">
+                      ركلة يمين (E): {hud.titanKickCooldownR.toFixed(1)}ث
+                    </span>
+                  )}
+                </div>
+              )}
+              {hud.titanPhase === 'titan' && hud.titanCombatMode === 'grab' && hud.titanTargetNear && hud.titanHoldingTarget === 'none' && (
+                <div className="rounded border border-cyan-400/40 bg-black/70 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200">
+                  اللاعب قريب! اضغط Q أو E للإمساك به
+                </div>
+              )}
               {hud.titanPhase === 'cooldown' && (
                 <div className="h-1.5 w-48 overflow-hidden rounded-[2px] bg-[rgba(15,20,26,0.75)]">
                   <div
@@ -1198,6 +1309,136 @@ export default function App() {
         </div>
       )}
 
+      {/* Roar Sonic Wave Screen Distortion Pulse (X Ability) */}
+      {hud.started && hud.titanRoarDistort > 0.02 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-20"
+          style={{
+            backdropFilter: `blur(${(hud.titanRoarDistort * 4.5).toFixed(1)}px) contrast(${(1 + hud.titanRoarDistort * 0.28).toFixed(2)})`,
+            boxShadow: `inset 0 0 ${Math.round(hud.titanRoarDistort * 120)}px rgba(250, 204, 21, ${(hud.titanRoarDistort * 0.55).toFixed(2)})`,
+          }}
+        />
+      )}
+
+      {/* Titan Blinded / Blurred Vision Overlay while eyes are destroyed (fast 10s recovery!) */}
+      {hud.started && isTitanForm && hud.titanEyeHealTimer > 0 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-20"
+          style={{
+            backdropFilter: `blur(${Math.min(10, 2.5 + (hud.titanEyeHealTimer / Math.max(1, hud.titanEyeHealDuration)) * 7.5).toFixed(1)}px) brightness(${(0.42 + (1 - hud.titanEyeHealTimer / Math.max(1, hud.titanEyeHealDuration)) * 0.38).toFixed(2)}) saturate(0.7)`,
+            background:
+              'radial-gradient(circle at center, rgba(60, 4, 8, 0.28) 10%, rgba(30, 0, 4, 0.72) 68%, rgba(8, 0, 2, 0.92) 100%)',
+          }}
+        >
+          <div
+            dir="rtl"
+            className="fixed top-20 left-1/2 -translate-x-1/2 rounded-xl border border-red-500/65 bg-[rgba(34,8,10,0.9)] px-5 py-2.5 text-center text-white shadow-[0_12px_34px_rgba(0,0,0,0.65)]"
+          >
+            <div className="text-xs font-extrabold text-red-300">
+              فُقدت العينان وتشوه الوجه — الرؤية مشوشة وصعبة!
+            </div>
+            <div className="mt-1 flex items-center justify-center gap-2 text-[11px] text-white/90">
+              <span>تعافي العينين السريع:</span>
+              <span className="font-hud text-sm font-bold text-amber-300">
+                {hud.titanEyeHealTimer.toFixed(1)}s
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-56 overflow-hidden rounded-full bg-black/60">
+              <div
+                className="h-full bg-red-500 transition-all duration-100"
+                style={{
+                  width: `${Math.min(100, ((hud.titanEyeHealDuration - hud.titanEyeHealTimer) / Math.max(1, hud.titanEyeHealDuration)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Grabbed by Titan: Thunder Spear Instant Space Blast OR Blade Escape Random QTE Arrow OR Blade-less 40s Trap */}
+      {hud.started && hud.playerGrabbed && !hud.dead && (
+        hud.playerGrabHasSpear ? (
+          <div
+            dir="rtl"
+            className="pointer-events-none fixed top-24 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-amber-400/70 bg-[rgba(34,16,8,0.94)] px-6 py-4 text-center text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)]"
+          >
+            <div className="flex items-center justify-center gap-2 text-sm font-extrabold text-amber-300">
+              <Zap className="h-4 w-4 animate-pulse" />
+              <span>تمسك بك العملاق ولديك رمح الرعد!</span>
+            </div>
+            <p className="mt-1.5 text-xs font-semibold text-amber-100/90">
+              اضغط <span className="font-hud mx-1 rounded border border-amber-300/70 bg-amber-500/25 px-2 py-0.5 text-sm font-bold text-amber-200">Space</span> فوراً لإطلاق رمح الرعد على وجهه وتفجيره
+            </p>
+            <p className="mt-1 text-[11px] text-white/70">
+              لن يموت العملاق بل سيتشوه وجهه وتفقد عينيه الرؤية
+            </p>
+          </div>
+        ) : hud.playerGrabHasBlade ? (
+          <div className="pointer-events-none fixed inset-0 z-30">
+            <div
+              dir="rtl"
+              className="fixed top-24 left-1/2 -translate-x-1/2 rounded-lg border border-amber-400/60 bg-[rgba(24,18,12,0.92)] px-4 py-2 text-center text-xs font-bold text-amber-200 shadow-[0_10px_28px_rgba(0,0,0,0.55)]"
+            >
+              <div>أمسك بك العملاق! اضغط السهم الظاهر بسرعة لقطع يده والنجاة</div>
+              <div className="mt-1 flex items-center justify-center gap-2 text-[11px] text-white/90">
+                <span>التقدم:</span>
+                <span className="font-hud text-sm text-amber-300">
+                  {hud.playerGrabQteCount} / {hud.playerGrabQteTotal}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-52 overflow-hidden rounded-full bg-black/60">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-100"
+                  style={{ width: `${Math.min(100, (hud.playerGrabQteCount / Math.max(1, hud.playerGrabQteTotal)) * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            <div
+              className="fixed -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1.5"
+              style={{
+                left: `${hud.playerGrabQteX * 100}%`,
+                top: `${hud.playerGrabQteY * 100}%`,
+              }}
+            >
+              <div className="flex h-20 w-20 animate-pulse items-center justify-center rounded-2xl border-2 border-amber-300 bg-[rgba(28,16,10,0.9)] text-amber-300 shadow-[0_0_28px_rgba(251,191,36,0.55)]">
+                {renderGrabArrowIcon(hud.playerGrabQteKey)}
+              </div>
+              <span className="rounded bg-black/80 px-2 py-0.5 text-[11px] font-bold text-white shadow">
+                {getGrabArrowLabel(hud.playerGrabQteKey)}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div
+            dir="rtl"
+            className="pointer-events-none fixed top-24 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-red-500/60 bg-[rgba(26,12,14,0.92)] px-6 py-4 text-center text-white shadow-[0_14px_38px_rgba(0,0,0,0.6)]"
+          >
+            <div className="flex items-center justify-center gap-2 text-sm font-extrabold text-red-300">
+              <Hand className="h-4 w-4 animate-pulse" />
+              <span>أنت عالق بدون شفرة!</span>
+            </div>
+            <p className="mt-1 text-xs font-semibold text-white/80">
+              لا يمكنك الحركة أو تبديل السلاح أو التعبئة أو التضميد أو تغيير الملابس
+            </p>
+            <div className="mt-3 font-hud text-2xl font-bold text-amber-300">
+              {Math.max(0, hud.playerGrabTrapDuration - hud.playerGrabTrapTimer).toFixed(1)}s
+            </div>
+            <div className={`mt-0.5 text-[11px] font-bold ${hud.playerGrabTrapTimer >= 30 ? 'text-red-300 animate-pulse' : 'text-white/70'}`}>
+              {hud.playerGrabTrapTimer >= 30
+                ? 'بدأ جسم العملاق بالتحلل... انتظر انكسار عظم الذراع!'
+                : 'جسد العملاق متماسك (سيبدأ بالتحلل في آخر 10 ثوانٍ)'}
+            </div>
+            <div className="mt-2 h-1.5 w-64 overflow-hidden rounded-full bg-black/60">
+              <div
+                className={`h-full transition-all duration-100 ${hud.playerGrabTrapTimer >= 30 ? 'bg-red-500' : 'bg-amber-400'}`}
+                style={{ width: `${Math.min(100, (hud.playerGrabTrapTimer / Math.max(1, hud.playerGrabTrapDuration)) * 100)}%` }}
+              />
+            </div>
+          </div>
+        )
+      )}
+
       {/* Death Overlay */}
       {hud.started && hud.dead && (
         <div
@@ -1541,6 +1782,22 @@ export default function App() {
                     <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
                     <span>نقل عالياً للسماء (FreeFall)</span>
                   </button>
+
+                  <button
+                    onClick={() => engineRef.current?.respawnTargetScout()}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-cyan-400/45 bg-cyan-600/30 px-3 py-2 font-bold text-cyan-100 transition-colors hover:bg-cyan-600/50"
+                  >
+                    <UserCheck className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>إعادة إحياء اللاعب الهدف (للإمساك)</span>
+                  </button>
+
+                  <button
+                    onClick={() => engineRef.current?.debugBlastTitanFace()}
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-red-400/55 bg-red-600/35 px-3 py-2 font-bold text-red-100 transition-colors hover:bg-red-600/55"
+                  >
+                    <Zap className="h-3.5 w-3.5 text-amber-300" />
+                    <span>تفجير وجه العملاق برمح الرعد</span>
+                  </button>
                 </div>
 
                 {/* Split 15-Part Titan Dismemberment Test Triggers */}
@@ -1635,6 +1892,33 @@ export default function App() {
                     <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
                     <span>نقل عالياً للسماء (FreeFall)</span>
                   </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      onClick={() => engineRef.current?.debugTriggerGrabbed(true)}
+                      disabled={hud.dead}
+                      className="flex cursor-pointer items-center justify-center gap-1 rounded-md border border-amber-400/45 bg-amber-500/20 px-2 py-2 text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-500/35 disabled:opacity-40"
+                    >
+                      <Hand className="h-3 w-3" />
+                      <span>إمساك (مع شفرة)</span>
+                    </button>
+                    <button
+                      onClick={() => engineRef.current?.debugTriggerGrabbed(false)}
+                      disabled={hud.dead}
+                      className="flex cursor-pointer items-center justify-center gap-1 rounded-md border border-red-400/45 bg-red-500/20 px-2 py-2 text-[10px] font-bold text-red-200 transition-colors hover:bg-red-500/35 disabled:opacity-40"
+                    >
+                      <Hand className="h-3 w-3" />
+                      <span>إمساك (بدون شفرة)</span>
+                    </button>
+                    <button
+                      onClick={() => engineRef.current?.debugTriggerGrabbedSpear()}
+                      disabled={hud.dead}
+                      className="col-span-2 flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-orange-400/55 bg-orange-500/25 px-2 py-2 text-[10px] font-bold text-orange-100 transition-colors hover:bg-orange-500/40 disabled:opacity-40"
+                    >
+                      <Zap className="h-3 w-3 text-amber-300" />
+                      <span>إمساك (مع رمح رعد)</span>
+                    </button>
+                  </div>
                   <p className="text-center text-[10px] text-white/60">
                     التضميد يوقف نزيف الأطراف ويبطئ نزيف الجذع السفلي فقط
                   </p>
@@ -1774,15 +2058,46 @@ export default function App() {
                       </span>
                       <span className="whitespace-nowrap text-amber-300">
                         <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">R</kbd>
-                        قتال / إمساك
+                        إمساك / قتال
                       </span>
-                      <span className="whitespace-nowrap text-sky-300">
-                        <kbd className="font-hud ml-1 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-200">M1 / Q / E</kbd>
-                        لكمة / ركلتان
+                      {hud.titanCombatMode === 'grab' ? (
+                        <>
+                          <span className="whitespace-nowrap text-cyan-300">
+                            <kbd className="font-hud ml-1 rounded bg-cyan-500/25 px-1.5 py-0.5 text-[10px] text-cyan-200">Q / E</kbd>
+                            إمساك / إنزال
+                          </span>
+                          <span className="whitespace-nowrap text-sky-300">
+                            <kbd className="font-hud ml-1 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-200">M1 / Y</kbd>
+                            رمي / أكل
+                          </span>
+                          <span className="whitespace-nowrap text-amber-300">
+                            <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">F</kbd>
+                            خروج وتثبيت (40ث)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="whitespace-nowrap text-sky-300">
+                            <kbd className="font-hud ml-1 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-200">M1 / Q / E</kbd>
+                            لكمة ثقيلة / ركلة (2ث)
+                          </span>
+                          <span className="whitespace-nowrap text-cyan-300">
+                            <kbd className="font-hud ml-1 rounded bg-cyan-500/25 px-1.5 py-0.5 text-[10px] text-cyan-200">T</kbd>
+                            تصلب (30ث)
+                          </span>
+                          <span className="whitespace-nowrap text-amber-300">
+                            <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">F</kbd>
+                            دفاع X
+                          </span>
+                        </>
+                      )}
+                      <span className="whitespace-nowrap text-sky-200">
+                        <kbd className="font-hud ml-1 rounded bg-sky-400/25 px-1.5 py-0.5 text-[10px] text-sky-100">Z</kbd>
+                        تجمد (60ث)
                       </span>
-                      <span className="whitespace-nowrap text-amber-300">
-                        <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">F</kbd>
-                        تحول / دفاع X / قفز جوي
+                      <span className="whitespace-nowrap text-yellow-300">
+                        <kbd className="font-hud ml-1 rounded bg-yellow-500/25 px-1.5 py-0.5 text-[10px] text-yellow-200">X</kbd>
+                        صراخ / شفاء
                       </span>
                       <span className="whitespace-nowrap text-rose-300">
                         <kbd className="font-hud ml-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] text-rose-200">G</kbd>
