@@ -220,4 +220,11 @@ export interface HudSnapshot {
   titanCrystalStatueActive: boolean;
   titanCrystalStatueTimer: number;
   titanCrystalStatueShattering: boolean;
+  mindlessArenaActive: boolean;
+  mindlessCount: number;
+  pureMindlessCount: number;
+  abnormalCount: number;
+  playerGrabIsMindless: boolean;
+  playerGrabTimeLeft: number;
+  playerGrabTimeLimit: number;
 }

@@ -7,6 +7,9 @@ export interface WorldBuildResult {
   towersGroup: THREE.Group;
   humanStationsGroup: THREE.Group;
   rulerGroup: THREE.Group;
+  titanArenaGroup: THREE.Group;
+  mindlessArenaGroup: THREE.Group;
+  mindlessArenaCenter: THREE.Vector3;
   colliders: TowerCollider[];
   /** Raycast targets strictly on layer 1 (stone towers + ground) */
   hookTargets: THREE.Mesh[];
@@ -933,10 +936,239 @@ export function buildWorld(_textures: TextureSet): WorldBuildResult {
     height: rulerWallH,
   });
 
-  // ── Authentic Weathered Stone Towers (Human mode ONLY — hidden in Shifter mode!) ──
+  // ── Titan Crystal-Wall Testing Arena (Shifter mode ONLY!) ──
+  // Carefully spaced formations so each zone lets you test 0, 1, 2, 3, 4-wall & 6-pillar room sealing independently!
+  const titanArenaGroup = new THREE.Group();
+  titanArenaGroup.visible = false;
+  group.add(titanArenaGroup);
+
   const darkStoneMat = new THREE.MeshLambertMaterial({ map: darkStoneTex });
   const slitMat = new THREE.MeshBasicMaterial({ color: '#1b1d20' });
-  materials.push(darkStoneMat, slitMat);
+  const titanPillarStoneMat = new THREE.MeshStandardMaterial({
+    color: '#5a6270',
+    map: stoneTex,
+    roughness: 0.86,
+    metalness: 0.08,
+  });
+  const titanPillarTrimMat = new THREE.MeshStandardMaterial({
+    color: '#2c3440',
+    roughness: 0.62,
+    metalness: 0.28,
+  });
+  const titanPillarVeinMat = new THREE.MeshStandardMaterial({
+    color: '#7dd3fc',
+    emissive: '#0284c7',
+    emissiveIntensity: 0.45,
+    roughness: 0.22,
+    metalness: 0.4,
+  });
+  materials.push(darkStoneMat, slitMat, titanPillarStoneMat, titanPillarTrimMat, titanPillarVeinMat);
+
+  interface TitanPillarSpec {
+    id: string;
+    x: number;
+    z: number;
+    w: number;
+    d: number;
+    h: number;
+  }
+
+  const TITAN_PILLAR_SPECS: TitanPillarSpec[] = [
+    // Zone 1: Isolated single monolith east-southeast of spawn (test 1-pillar beam + wall fill)
+    { id: 'titan-pillar-single-1', x: 86, z: 86, w: 9.5, d: 9.5, h: 46 },
+
+    // Zone 2: Twin side-by-side monoliths east of spawn (test 2-pillar tethers -> meeting beams -> front wall fill)
+    { id: 'titan-pillar-pair-l', x: 92, z: -16, w: 9.5, d: 9.5, h: 46 },
+    { id: 'titan-pillar-pair-r', x: 140, z: -16, w: 9.5, d: 9.5, h: 46 },
+
+    // Zone 3: 3-pillar triangle room west-northwest (test 3-pillar closed triangular room)
+    { id: 'titan-pillar-tri-1', x: -116, z: -28, w: 9.5, d: 9.5, h: 44 },
+    { id: 'titan-pillar-tri-2', x: -72, z: -76, w: 9.5, d: 9.5, h: 48 },
+    { id: 'titan-pillar-tri-3', x: -158, z: -80, w: 9.5, d: 9.5, h: 44 },
+
+    // Zone 4: Grand 6-pillar hexagon room straight ahead of spawn (test full sealed crystal room!)
+    ...Array.from({ length: 6 }, (_, i) => {
+      const ang = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const r = 50;
+      return {
+        id: `titan-pillar-ring-${i}`,
+        x: Math.round(Math.cos(ang) * r * 10) / 10,
+        z: Math.round((-135 + Math.sin(ang) * r) * 10) / 10,
+        w: 10.0,
+        d: 10.0,
+        h: 44 + (i % 2) * 6,
+      };
+    }),
+
+    // Zone 5: 4-pillar curved fortress arc north of the ring (test multi-pillar open curved wall!)
+    { id: 'titan-pillar-arc-0', x: -58, z: -242, w: 9.5, d: 9.5, h: 46 },
+    { id: 'titan-pillar-arc-1', x: -20, z: -260, w: 9.5, d: 9.5, h: 50 },
+    { id: 'titan-pillar-arc-2', x: 20, z: -260, w: 9.5, d: 9.5, h: 50 },
+    { id: 'titan-pillar-arc-3', x: 58, z: -242, w: 9.5, d: 9.5, h: 46 },
+  ];
+
+  // Shared subtle stone floor guide rings marking each crystal test zone center
+  const arenaZones: { x: number; z: number; r: number; color: string }[] = [
+    { x: 0, z: -135, r: 16, color: '#38bdf8' },    // 6-pillar full room center
+    { x: 116, z: 18, r: 11, color: '#bae6fd' },    // 2-pillar meeting-beam spot
+    { x: -115, z: -62, r: 11, color: '#7dd3fc' },  // 3-pillar triangle room center
+    { x: 0, z: -222, r: 11, color: '#e0f2fe' },    // 4-pillar curved wall spot
+    { x: 56, z: 86, r: 9.5, color: '#38bdf8' },    // 1-pillar test spot
+  ];
+  for (const z of arenaZones) {
+    const zRingGeo = new THREE.RingGeometry(z.r - 0.65, z.r, 40);
+    zRingGeo.rotateX(-Math.PI / 2);
+    geometries.push(zRingGeo);
+    const zRingMat = new THREE.MeshBasicMaterial({
+      color: z.color,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    materials.push(zRingMat);
+    const zRing = new THREE.Mesh(zRingGeo, zRingMat);
+    zRing.position.set(z.x, 0.06, z.z);
+    titanArenaGroup.add(zRing);
+  }
+
+  for (const p of TITAN_PILLAR_SPECS) {
+    const pGrp = new THREE.Group();
+    pGrp.position.set(p.x, 0, p.z);
+    titanArenaGroup.add(pGrp);
+
+    // Wide stepped stone base plinth
+    const pBaseGeo = new THREE.BoxGeometry(p.w + 2.6, 2.8, p.d + 2.6);
+    geometries.push(pBaseGeo);
+    const pBase = new THREE.Mesh(pBaseGeo, titanPillarTrimMat);
+    pBase.position.y = 1.4;
+    pGrp.add(pBase);
+
+    // Main tall weathered basalt monolith shaft
+    const pShaftGeo = new THREE.BoxGeometry(p.w, p.h, p.d);
+    geometries.push(pShaftGeo);
+    const pShaft = new THREE.Mesh(pShaftGeo, titanPillarStoneMat);
+    pShaft.position.y = p.h * 0.5;
+    pShaft.name = p.id;
+    pGrp.add(pShaft);
+
+    // Two architectural collar bands (at ~35% & ~72% height)
+    const pBandGeo = new THREE.BoxGeometry(p.w + 1.2, 1.6, p.d + 1.2);
+    geometries.push(pBandGeo);
+    for (const fy of [0.35, 0.72]) {
+      const band = new THREE.Mesh(pBandGeo, titanPillarTrimMat);
+      band.position.y = p.h * fy;
+      pGrp.add(band);
+    }
+
+    // Overhanging beveled crown cap
+    const pCapGeo = new THREE.BoxGeometry(p.w + 2.2, 2.2, p.d + 2.2);
+    geometries.push(pCapGeo);
+    const pCap = new THREE.Mesh(pCapGeo, titanPillarTrimMat);
+    pCap.position.y = p.h - 0.6;
+    pGrp.add(pCap);
+
+    // Subtle vertical crystal-anchor glowing vein strip on all 4 faces
+    const veinGeo = new THREE.BoxGeometry(0.55, p.h - 7.0, 0.16);
+    geometries.push(veinGeo);
+    for (let side = 0; side < 4; side++) {
+      const vein = new THREE.Mesh(veinGeo, titanPillarVeinMat);
+      if (side === 0) vein.position.set(0, p.h * 0.48, p.d * 0.5 + 0.06);
+      else if (side === 1) vein.position.set(0, p.h * 0.48, -p.d * 0.5 - 0.06);
+      else if (side === 2) {
+        vein.rotation.y = Math.PI / 2;
+        vein.position.set(-p.w * 0.5 - 0.06, p.h * 0.48, 0);
+      } else {
+        vein.rotation.y = Math.PI / 2;
+        vein.position.set(p.w * 0.5 + 0.06, p.h * 0.48, 0);
+      }
+      pGrp.add(vein);
+    }
+
+    // Register solid collider (filtered strictly to Shifter mode in engine.ts!)
+    colliders.push({
+      id: p.id,
+      x: p.x,
+      z: p.z,
+      halfW: p.w * 0.5,
+      halfD: p.d * 0.5,
+      height: p.h,
+    });
+  }
+
+  // ── Dedicated Mindless Titan Testing Arena at (420, 0, 0) ──
+  const mindlessArenaCenter = new THREE.Vector3(420, 0, 0);
+  const mindlessArenaGroup = new THREE.Group();
+  mindlessArenaGroup.position.copy(mindlessArenaCenter);
+  group.add(mindlessArenaGroup);
+
+  const arenaFloorRingGeo = new THREE.RingGeometry(106, 108.5, 64);
+  arenaFloorRingGeo.rotateX(-Math.PI / 2);
+  geometries.push(arenaFloorRingGeo);
+  const arenaFloorRingMat = new THREE.MeshBasicMaterial({
+    color: '#cbd5e1',
+    transparent: true,
+    opacity: 0.38,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  materials.push(arenaFloorRingMat);
+  const arenaFloorRing = new THREE.Mesh(arenaFloorRingGeo, arenaFloorRingMat);
+  arenaFloorRing.position.y = 0.05;
+  mindlessArenaGroup.add(arenaFloorRing);
+
+  // 8 tall grappleable towers encircling the Mindless Arena (great for Human ODM & Shifter reference!)
+  const arenaTowerShaftMat = new THREE.MeshLambertMaterial({ color: '#c8bfb2', map: stoneTex });
+  materials.push(arenaTowerShaftMat);
+  const arenaTowerCount = 8;
+  const arenaTowerRadius = 108;
+  for (let i = 0; i < arenaTowerCount; i++) {
+    const ang = (i / arenaTowerCount) * Math.PI * 2;
+    const lx = Math.cos(ang) * arenaTowerRadius;
+    const lz = Math.sin(ang) * arenaTowerRadius;
+    const tw = 12;
+    const td = 12;
+    const th = 56 + (i % 2) * 14;
+    const tGrp = new THREE.Group();
+    tGrp.position.set(lx, 0, lz);
+    mindlessArenaGroup.add(tGrp);
+
+    const shaftGeo = new THREE.BoxGeometry(tw, th, td);
+    geometries.push(shaftGeo);
+    const shaft = new THREE.Mesh(shaftGeo, arenaTowerShaftMat);
+    shaft.position.y = th * 0.5;
+    shaft.layers.enable(1);
+    shaft.name = `mindless-tower-${i}`;
+    tGrp.add(shaft);
+    hookTargets.push(shaft);
+
+    const plinthGeo = new THREE.BoxGeometry(tw + 1.6, 2.4, td + 1.6);
+    geometries.push(plinthGeo);
+    const plinth = new THREE.Mesh(plinthGeo, darkStoneMat);
+    plinth.position.y = 1.2;
+    tGrp.add(plinth);
+
+    const rimGeo = new THREE.BoxGeometry(tw + 1.6, 2.0, td + 1.6);
+    geometries.push(rimGeo);
+    const rim = new THREE.Mesh(rimGeo, darkStoneMat);
+    rim.position.y = th - 0.9;
+    tGrp.add(rim);
+
+    colliders.push({
+      id: `mindless-tower-${i}`,
+      x: mindlessArenaCenter.x + lx,
+      z: mindlessArenaCenter.z + lz,
+      halfW: tw * 0.5,
+      halfD: td * 0.5,
+      height: th,
+    });
+  }
+
+  // ── Authentic Weathered Stone Towers (Human mode ONLY — hidden in Shifter mode!) ──
 
   for (const spec of BLOCK_SPECS) {
     const towerGrp = new THREE.Group();
@@ -1033,6 +1265,9 @@ export function buildWorld(_textures: TextureSet): WorldBuildResult {
     towersGroup,
     humanStationsGroup,
     rulerGroup,
+    titanArenaGroup,
+    mindlessArenaGroup,
+    mindlessArenaCenter,
     colliders,
     hookTargets,
     groundMesh,

@@ -9,7 +9,9 @@ export type AttackType =
   | 'ground3'
   | 'airHorizLR'
   | 'airHorizRL'
-  | 'airVert';
+  | 'airVert'
+  | 'slideSpinLR'
+  | 'slideSpinRL';
 
 export interface ScoutRig {
   root: THREE.Group;
@@ -1855,6 +1857,28 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
         tLLx = -0.52;
         tRLx = -0.66;
         tHx = 0.22;
+      } else if (attackType === 'slideSpinLR' || attackType === 'slideSpinRL') {
+        // Hooked slide M1 spin (1.0s exact): rapid 360° horizontal spin with BOTH legs lifted cleanly off the ground!
+        const dirSign = attackType === 'slideSpinRL' ? 1 : -1;
+        targetBodyY = 0.62;
+        targetPitch = 0.22;
+        targetUpperPitch = -0.1;
+        targetYaw = dirSign * attackProgress * Math.PI * 8;
+        targetRoll = 0;
+        tLAx = 1.56;
+        tRAx = 1.56;
+        tLAy = 1.25;
+        tRAy = -1.25;
+        tLAz = -0.12;
+        tRAz = 0.12;
+        tSwordRollL = -Math.PI * 0.5;
+        tSwordRollR = Math.PI * 0.5;
+        // Both boots raised high forward/tucked off the ground throughout the entire spin
+        tLLx = 0.96;
+        tLLz = -0.1;
+        tRLx = 0.66;
+        tRLz = 0.12;
+        tHx = -0.18;
       }
     } else if (sliding) {
       // Clean heroic low power-slide: lean slightly back, front leg forward, back leg trailing

@@ -1096,7 +1096,7 @@ export function createTitanRig(): TitanRig {
   headGroup.add(headSocket);
 
   const firstPersonCamSocket = new THREE.Object3D();
-  firstPersonCamSocket.position.set(0, 1.28, -1.08);
+  firstPersonCamSocket.position.set(0, 1.52, -1.36);
   headGroup.add(firstPersonCamSocket);
 
   // Crisp blocky skull (bone layer)
@@ -2296,32 +2296,32 @@ export function createTitanRig(): TitanRig {
     const activeStance =
       kneel < 0.1 && roar < 0.1 && !airborne && !freeFall && buckle < 0.1 && trip < 0.1 && fall < 0.05;
     const isPunchAction = attackAction === 'punchR' || attackAction === 'punchL';
-    // Dedicated unmistakable 4-phase punch timeline (wind-up coil -> explosive drive -> impact hold -> clean recovery)
+    // Dedicated explosive 4-phase heavy cross-punch timeline (tight coil -> piston whip -> impact hold -> crisp reset)
     const pCoil = isPunchAction
-      ? ap < 0.38
-        ? easeOutCubic(ap / 0.38)
-        : ap < 0.44
-          ? 1 - (ap - 0.38) / 0.06
+      ? ap < 0.28
+        ? easeOutCubic(ap / 0.28)
+        : ap < 0.34
+          ? 1 - (ap - 0.28) / 0.06
           : 0
       : 0;
     const pDrive = isPunchAction
-      ? ap < 0.38
+      ? ap < 0.28
         ? 0
-        : ap < 0.52
-          ? easeOutCubic((ap - 0.38) / 0.14)
-          : ap < 0.7
+        : ap < 0.44
+          ? easeOutCubic((ap - 0.28) / 0.16)
+          : ap < 0.66
             ? 1.0
-            : Math.max(0, 1 - easeOutCubic((ap - 0.7) / 0.3))
+            : Math.max(0, 1 - easeOutCubic((ap - 0.66) / 0.34))
       : 0;
 
     const kickLean = (isKickL || isKickR) ? kickSnap * 0.36 - kickWind * 0.14 : 0;
     const punchTwist =
       attackAction === 'punchR'
-        ? pCoil * 0.82 - pDrive * 0.86
+        ? pCoil * 0.92 - pDrive * 1.02
         : attackAction === 'punchL'
-          ? -pCoil * 0.82 + pDrive * 0.86
+          ? -pCoil * 0.92 + pDrive * 1.02
           : 0;
-    const punchTorsoLean = isPunchAction ? pCoil * 0.16 - pDrive * 0.3 : 0;
+    const punchTorsoLean = isPunchAction ? pCoil * 0.14 - pDrive * 0.36 : 0;
     const throwTwist =
       attackAction === 'throwR'
         ? throwWind * 0.56 - throwWhip * 0.64
@@ -2405,71 +2405,89 @@ export function createTitanRig(): TitanRig {
       rElbowX = 1.05;
     }
 
-    // Explosive heavy attack arm overrides (ZERO guard bleed!)
+    // Explosive heavy straight-cross punch overrides (tight coil, forward piston drive, counter-pull guard!)
     if (attackAction === 'punchR') {
+      const driveT = ap < 0.28 ? 0 : ap < 0.44 ? easeOutCubic((ap - 0.28) / 0.16) : 1;
+      const recT = ap < 0.66 ? 0 : easeOutCubic((ap - 0.66) / 0.34);
       const atkShX =
-        ap < 0.38
-          ? THREE.MathUtils.lerp(0.18, -1.12, pCoil)
-          : ap < 0.52
-            ? THREE.MathUtils.lerp(-1.12, 1.76, easeOutCubic((ap - 0.38) / 0.14))
-            : ap < 0.7
-              ? 1.76
-              : THREE.MathUtils.lerp(1.76, 0.22, easeOutCubic((ap - 0.7) / 0.3));
+        ap < 0.28
+          ? THREE.MathUtils.lerp(1.25, -0.58, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(-0.58, 1.66, driveT)
+            : ap < 0.66
+              ? 1.66
+              : THREE.MathUtils.lerp(1.66, 1.25, recT);
       const atkShZ =
-        ap < 0.38
-          ? THREE.MathUtils.lerp(0.14, 0.64, pCoil)
-          : ap < 0.52
-            ? THREE.MathUtils.lerp(0.64, -0.06, easeOutCubic((ap - 0.38) / 0.14))
-            : ap < 0.7
-              ? -0.06
-              : THREE.MathUtils.lerp(-0.06, 0.14, easeOutCubic((ap - 0.7) / 0.3));
+        ap < 0.28
+          ? THREE.MathUtils.lerp(0.24, 0.72, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(0.72, -0.18, driveT)
+            : ap < 0.66
+              ? -0.18
+              : THREE.MathUtils.lerp(-0.18, 0.24, recT);
       const atkElbX =
-        ap < 0.38
-          ? THREE.MathUtils.lerp(0.55, 1.62, pCoil)
-          : ap < 0.52
-            ? THREE.MathUtils.lerp(1.62, 0.03, easeOutCubic((ap - 0.38) / 0.14))
-            : ap < 0.7
-              ? 0.03
-              : THREE.MathUtils.lerp(0.03, 0.55, easeOutCubic((ap - 0.7) / 0.3));
+        ap < 0.28
+          ? THREE.MathUtils.lerp(1.72, 1.85, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(1.85, 0.04, driveT)
+            : ap < 0.66
+              ? 0.04
+              : THREE.MathUtils.lerp(0.04, 1.72, recT);
       rShoulderX = atkShX;
       rShoulderZ = atkShZ;
       rElbowX = atkElbX;
-      // Non-punching arm counter-pulls cleanly to chest/ribs (never stuck in face guard!)
-      lShoulderX = THREE.MathUtils.lerp(0.28, 0.62, pCoil) - pDrive * 0.48;
-      lShoulderZ = -0.26 - pDrive * 0.18;
-      lElbowX = 1.48 + pDrive * 0.35;
+      // Opposite lead arm extends forward on wind-up, then whips hard back into ribs for torque!
+      lShoulderX =
+        ap < 0.28
+          ? THREE.MathUtils.lerp(1.28, 1.48, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(1.48, 0.12, driveT)
+            : ap < 0.66
+              ? 0.12
+              : THREE.MathUtils.lerp(0.12, 1.28, recT);
+      lShoulderZ = -0.22 - pDrive * 0.22;
+      lElbowX = THREE.MathUtils.lerp(1.45, 2.02, pDrive);
     } else if (attackAction === 'punchL') {
+      const driveT = ap < 0.28 ? 0 : ap < 0.44 ? easeOutCubic((ap - 0.28) / 0.16) : 1;
+      const recT = ap < 0.66 ? 0 : easeOutCubic((ap - 0.66) / 0.34);
       const atkShX =
-        ap < 0.38
-          ? THREE.MathUtils.lerp(0.18, -1.12, pCoil)
-          : ap < 0.52
-            ? THREE.MathUtils.lerp(-1.12, 1.76, easeOutCubic((ap - 0.38) / 0.14))
-            : ap < 0.7
-              ? 1.76
-              : THREE.MathUtils.lerp(1.76, 0.22, easeOutCubic((ap - 0.7) / 0.3));
+        ap < 0.28
+          ? THREE.MathUtils.lerp(1.25, -0.58, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(-0.58, 1.66, driveT)
+            : ap < 0.66
+              ? 1.66
+              : THREE.MathUtils.lerp(1.66, 1.25, recT);
       const atkShZ =
-        ap < 0.38
-          ? THREE.MathUtils.lerp(-0.14, -0.64, pCoil)
-          : ap < 0.52
-            ? THREE.MathUtils.lerp(-0.64, 0.06, easeOutCubic((ap - 0.38) / 0.14))
-            : ap < 0.7
-              ? 0.06
-              : THREE.MathUtils.lerp(0.06, -0.14, easeOutCubic((ap - 0.7) / 0.3));
+        ap < 0.28
+          ? THREE.MathUtils.lerp(-0.24, -0.72, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(-0.72, 0.18, driveT)
+            : ap < 0.66
+              ? 0.18
+              : THREE.MathUtils.lerp(0.18, -0.24, recT);
       const atkElbX =
-        ap < 0.38
-          ? THREE.MathUtils.lerp(0.55, 1.62, pCoil)
-          : ap < 0.52
-            ? THREE.MathUtils.lerp(1.62, 0.03, easeOutCubic((ap - 0.38) / 0.14))
-            : ap < 0.7
-              ? 0.03
-              : THREE.MathUtils.lerp(0.03, 0.55, easeOutCubic((ap - 0.7) / 0.3));
+        ap < 0.28
+          ? THREE.MathUtils.lerp(1.72, 1.85, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(1.85, 0.04, driveT)
+            : ap < 0.66
+              ? 0.04
+              : THREE.MathUtils.lerp(0.04, 1.72, recT);
       lShoulderX = atkShX;
       lShoulderZ = atkShZ;
       lElbowX = atkElbX;
-      // Non-punching arm counter-pulls cleanly to chest/ribs!
-      rShoulderX = THREE.MathUtils.lerp(0.28, 0.62, pCoil) - pDrive * 0.48;
-      rShoulderZ = 0.26 + pDrive * 0.18;
-      rElbowX = 1.48 + pDrive * 0.35;
+      // Opposite lead arm extends forward on wind-up, then whips hard back into ribs for torque!
+      rShoulderX =
+        ap < 0.28
+          ? THREE.MathUtils.lerp(1.28, 1.48, pCoil)
+          : ap < 0.44
+            ? THREE.MathUtils.lerp(1.48, 0.12, driveT)
+            : ap < 0.66
+              ? 0.12
+              : THREE.MathUtils.lerp(0.12, 1.28, recT);
+      rShoulderZ = 0.22 + pDrive * 0.22;
+      rElbowX = THREE.MathUtils.lerp(1.45, 2.02, pDrive);
     } else if (attackAction === 'grabL') {
       // Crouch deeply & angle LEFT arm straight DOWN toward ground, then scoop & lift cleanly!
       lShoulderX = THREE.MathUtils.lerp(lShoulderX, 0.92, grabReach) + grabLift * 0.36;

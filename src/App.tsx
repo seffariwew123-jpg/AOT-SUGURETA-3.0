@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, FlaskConical, Hand, Heart, Package, RotateCcw, Scissors, Shirt, SlidersHorizontal, UserCheck, Volume2, VolumeX, X, Zap } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, Hand, Heart, Menu, Package, RotateCcw, Scissors, Shirt, UserCheck, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { OdmEngine } from './game/engine';
-import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, GrabArrowKey, HudSnapshot, OdmTuning, PartState, TitanPartKey, TitanPartsMap } from './game/types';
+import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, GrabArrowKey, HudSnapshot, PartState, TitanPartKey, TitanPartsMap } from './game/types';
 
 const INITIAL_BODY_PARTS: BodyPartsMap = {
   head: { hp: 100, maxHp: 100, state: 'ok' },
@@ -191,6 +191,13 @@ const INITIAL_HUD: HudSnapshot = {
   titanCrystalStatueActive: false,
   titanCrystalStatueTimer: 0,
   titanCrystalStatueShattering: false,
+  mindlessArenaActive: false,
+  mindlessCount: 0,
+  pureMindlessCount: 0,
+  abnormalCount: 0,
+  playerGrabIsMindless: false,
+  playerGrabTimeLeft: 0,
+  playerGrabTimeLimit: 5,
 };
 
 function renderGrabArrowIcon(key: GrabArrowKey) {
@@ -212,10 +219,10 @@ export default function App() {
   const engineRef = useRef<OdmEngine | null>(null);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [tuning, setTuning] = useState<OdmTuning>(DEFAULT_ODM_TUNING);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(DEFAULT_ODM_TUNING.soundEnabled);
   const [dockOpen, setDockOpen] = useState(true);
   const [systemOpen, setSystemOpen] = useState(false);
-  const [systemTab, setSystemTab] = useState<'physics' | 'testing'>('physics');
+  const [arenaPanelOpen, setArenaPanelOpen] = useState(true);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -240,10 +247,10 @@ export default function App() {
     };
   }, []);
 
-  const updateTuning = (patch: Partial<OdmTuning>) => {
-    setTuning((prev) => {
-      const next = { ...prev, ...patch };
-      engineRef.current?.setTuning(next);
+  const toggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      engineRef.current?.setTuning({ ...DEFAULT_ODM_TUNING, soundEnabled: next });
       return next;
     });
   };
@@ -1370,7 +1377,9 @@ export default function App() {
               اضغط <span className="font-hud mx-1 rounded border border-amber-300/70 bg-amber-500/25 px-2 py-0.5 text-sm font-bold text-amber-200">Space</span> فوراً لإطلاق رمح الرعد على وجهه وتفجيره
             </p>
             <p className="mt-1 text-[11px] text-white/70">
-              لن يموت العملاق بل سيتشوه وجهه وتفقد عينيه الرؤية
+              {hud.playerGrabIsMindless
+                ? 'رمح الرعد يفجّر وجه العملاق بلا عقل ويقتله فوراً!'
+                : 'لن يموت العملاق بل سيتشوه وجهه وتفقد عينيه الرؤية'}
             </p>
           </div>
         ) : hud.playerGrabHasBlade ? (
@@ -1379,19 +1388,40 @@ export default function App() {
               dir="rtl"
               className="fixed top-24 left-1/2 -translate-x-1/2 rounded-lg border border-amber-400/60 bg-[rgba(24,18,12,0.92)] px-4 py-2 text-center text-xs font-bold text-amber-200 shadow-[0_10px_28px_rgba(0,0,0,0.55)]"
             >
-              <div>أمسك بك العملاق! اضغط السهم الظاهر بسرعة لقطع يده والنجاة</div>
-              <div className="mt-1 flex items-center justify-center gap-2 text-[11px] text-white/90">
-                <span>التقدم:</span>
-                <span className="font-hud text-sm text-amber-300">
-                  {hud.playerGrabQteCount} / {hud.playerGrabQteTotal}
-                </span>
+              <div>
+                {hud.playerGrabIsMindless
+                  ? 'أمسك بك عملاق بلا عقل! اضغط 5 أسهم متتالية خلال 5 ثوانٍ للنجاة!'
+                  : 'أمسك بك العملاق! اضغط السهم الظاهر بسرعة لقطع يده والنجاة'}
               </div>
-              <div className="mt-1.5 h-1.5 w-52 overflow-hidden rounded-full bg-black/60">
+              <div className="mt-1 flex items-center justify-center gap-3 text-[11px] text-white/90">
+                <span>
+                  التقدم:{' '}
+                  <span className="font-hud text-sm text-amber-300">
+                    {hud.playerGrabQteCount} / {hud.playerGrabQteTotal}
+                  </span>
+                </span>
+                {hud.playerGrabIsMindless && (
+                  <span className="font-hud text-sm font-bold text-red-300">
+                    {Math.max(0, hud.playerGrabTimeLeft).toFixed(1)}s
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 h-1.5 w-56 overflow-hidden rounded-full bg-black/60">
                 <div
                   className="h-full bg-amber-400 transition-all duration-100"
                   style={{ width: `${Math.min(100, (hud.playerGrabQteCount / Math.max(1, hud.playerGrabQteTotal)) * 100)}%` }}
                 />
               </div>
+              {hud.playerGrabIsMindless && (
+                <div className="mt-1 h-1.5 w-56 overflow-hidden rounded-full bg-black/60">
+                  <div
+                    className="h-full bg-red-500 transition-all duration-75"
+                    style={{
+                      width: `${Math.min(100, (Math.max(0, hud.playerGrabTimeLeft) / Math.max(0.1, hud.playerGrabTimeLimit)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              )}
             </div>
 
             <div
@@ -1416,23 +1446,35 @@ export default function App() {
           >
             <div className="flex items-center justify-center gap-2 text-sm font-extrabold text-red-300">
               <Hand className="h-4 w-4 animate-pulse" />
-              <span>أنت عالق بدون شفرة!</span>
+              <span>
+                {hud.playerGrabIsMindless ? 'أمسك بك عملاق بلا عقل بدون سلاح!' : 'أنت عالق بدون شفرة!'}
+              </span>
             </div>
             <p className="mt-1 text-xs font-semibold text-white/80">
-              لا يمكنك الحركة أو تبديل السلاح أو التعبئة أو التضميد أو تغيير الملابس
+              {hud.playerGrabIsMindless
+                ? 'سيقوم بالتهامك خلال لحظات!'
+                : 'لا يمكنك الحركة أو تبديل السلاح أو التعبئة أو التضميد أو تغيير الملابس'}
             </p>
             <div className="mt-3 font-hud text-2xl font-bold text-amber-300">
-              {Math.max(0, hud.playerGrabTrapDuration - hud.playerGrabTrapTimer).toFixed(1)}s
+              {hud.playerGrabIsMindless
+                ? `${Math.max(0, hud.playerGrabTimeLeft).toFixed(1)}s`
+                : `${Math.max(0, hud.playerGrabTrapDuration - hud.playerGrabTrapTimer).toFixed(1)}s`}
             </div>
-            <div className={`mt-0.5 text-[11px] font-bold ${hud.playerGrabTrapTimer >= 30 ? 'text-red-300 animate-pulse' : 'text-white/70'}`}>
-              {hud.playerGrabTrapTimer >= 30
-                ? 'بدأ جسم العملاق بالتحلل... انتظر انكسار عظم الذراع!'
-                : 'جسد العملاق متماسك (سيبدأ بالتحلل في آخر 10 ثوانٍ)'}
+            <div className={`mt-0.5 text-[11px] font-bold ${hud.playerGrabIsMindless || hud.playerGrabTrapTimer >= 30 ? 'text-red-300' : 'text-white/70'}`}>
+              {hud.playerGrabIsMindless
+                ? 'لا توجد طريقة للإفلات بدون شفرة أو رمح الرعد!'
+                : hud.playerGrabTrapTimer >= 30
+                  ? 'بدأ جسم العملاق بالتحلل... انتظر انكسار عظم الذراع!'
+                  : 'جسد العملاق متماسك (سيبدأ بالتحلل في آخر 10 ثوانٍ)'}
             </div>
             <div className="mt-2 h-1.5 w-64 overflow-hidden rounded-full bg-black/60">
               <div
-                className={`h-full transition-all duration-100 ${hud.playerGrabTrapTimer >= 30 ? 'bg-red-500' : 'bg-amber-400'}`}
-                style={{ width: `${Math.min(100, (hud.playerGrabTrapTimer / Math.max(1, hud.playerGrabTrapDuration)) * 100)}%` }}
+                className={`h-full transition-all duration-100 ${hud.playerGrabIsMindless || hud.playerGrabTrapTimer >= 30 ? 'bg-red-500' : 'bg-amber-400'}`}
+                style={{
+                  width: hud.playerGrabIsMindless
+                    ? `${Math.min(100, (Math.max(0, hud.playerGrabTimeLeft) / Math.max(0.1, hud.playerGrabTimeLimit)) * 100)}%`
+                    : `${Math.min(100, (hud.playerGrabTrapTimer / Math.max(1, hud.playerGrabTrapDuration)) * 100)}%`,
+                }}
               />
             </div>
           </div>
@@ -1565,414 +1607,430 @@ export default function App() {
 
       {/* Clean Opening Title Overlay (leaves towers & scout brightly visible) */}
       {!hud.started && (
-        <div className="fixed inset-x-0 bottom-14 z-20 flex flex-col items-center gap-4 px-6 text-center">
-          <h1 className="text-3xl font-extrabold tracking-tight text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.65)] sm:text-5xl">
-            عدة المناورة ODM
+        <div className="fixed inset-x-0 bottom-14 z-20 flex flex-col items-center gap-3 px-6 text-center">
+          <img
+            src="/assets/aistudio/___1___1__a8da4a53.png"
+            alt="AOT SUGURETA"
+            className="h-24 w-auto object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.65)] sm:h-32"
+          />
+          <h1
+            dir="ltr"
+            className="font-hud text-3xl font-extrabold tracking-widest text-white drop-shadow-[0_3px_14px_rgba(0,0,0,0.75)] sm:text-5xl"
+          >
+            AOT SUGURETA
           </h1>
           <div className="flex items-center gap-2 text-xs font-semibold text-white/90 drop-shadow-[0_1px_5px_rgba(0,0,0,0.75)]">
             <span>خطاف مزدوج</span>
             <span aria-hidden="true">·</span>
-            <span>سيوف 8 شفرات</span>
+            <span>سيوف ورماح الرعد</span>
             <span aria-hidden="true">·</span>
-            <span>رماح الرعد</span>
+            <span>تحول العمالقة</span>
             <span aria-hidden="true">·</span>
-            <span>دمية تدريب ومحطة تعبئة</span>
+            <span>ساحة القتال</span>
           </div>
           <button
             onClick={handleStart}
-            className="mt-1 cursor-pointer rounded-md bg-amber-500 px-8 py-3 text-base font-bold text-stone-950 shadow-[0_8px_24px_rgba(0,0,0,0.35)] transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            className="mt-1 cursor-pointer rounded-xl bg-amber-500 px-8 py-3 text-base font-bold text-stone-950 shadow-[0_8px_24px_rgba(0,0,0,0.35)] transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
-            ابدأ التجربة
+            ابدأ اللعب
           </button>
         </div>
       )}
 
-      {/* Side System Panel (Physics + Testing) */}
+      {/* Organized Left-Side Titan Arena Panel */}
+      {hud.started && hud.mindlessArenaActive && (
+        <aside
+          dir="rtl"
+          className="fixed left-4 top-20 z-30 flex max-h-[calc(100vh-11rem)] w-64 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-slate-950/86 text-slate-100 shadow-[0_20px_50px_rgba(0,0,0,0.45)] backdrop-blur-md"
+        >
+          <div className="flex items-center justify-between border-b border-white/8 px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <img
+                src="/assets/aistudio/___1___1__a8da4a53.png"
+                alt=""
+                className="h-4 w-4 object-contain"
+              />
+              <span className="text-xs font-bold text-white/95">ساحة العمالقة</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setArenaPanelOpen((v) => !v)}
+                className="cursor-pointer rounded-lg p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                title={arenaPanelOpen ? 'تصغير' : 'توسيع'}
+              >
+                {arenaPanelOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                onClick={() => engineRef.current?.exitMindlessArena()}
+                className="cursor-pointer rounded-lg px-2 py-0.5 text-[10px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/25"
+                title="خروج من الساحة"
+              >
+                خروج
+              </button>
+            </div>
+          </div>
+
+          {arenaPanelOpen && (
+            <div className="titan-scroll flex flex-1 flex-col gap-3 overflow-y-auto p-3 text-xs">
+              {/* Live Species Counters */}
+              <div className="grid grid-cols-3 gap-1.5 text-center">
+                <div className="rounded-xl bg-white/6 px-2 py-1.5">
+                  <div className="font-hud text-sm font-bold text-white">{hud.mindlessCount}</div>
+                  <div className="text-[10px] text-slate-400">المجموع</div>
+                </div>
+                <div className="rounded-xl bg-amber-500/10 px-2 py-1.5">
+                  <div className="font-hud text-sm font-bold text-amber-200">{hud.pureMindlessCount}</div>
+                  <div className="text-[10px] text-amber-200/80">بلا عقل</div>
+                </div>
+                <div className="rounded-xl bg-rose-500/12 px-2 py-1.5">
+                  <div className="font-hud text-sm font-bold text-rose-200">{hud.abnormalCount}</div>
+                  <div className="text-[10px] text-rose-200/80">شاذ</div>
+                </div>
+              </div>
+
+              {/* Player Role Switcher */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10px] font-semibold text-slate-400">نوع التجربة</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() => engineRef.current?.setRole('human')}
+                    className={`cursor-pointer rounded-xl px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                      hud.role === 'human'
+                        ? 'bg-emerald-500/30 text-emerald-100 ring-1 ring-emerald-400/40'
+                        : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                    }`}
+                  >
+                    إنسان
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.setRole('shifter')}
+                    className={`cursor-pointer rounded-xl px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                      hud.role === 'shifter'
+                        ? 'bg-amber-500/30 text-amber-100 ring-1 ring-amber-400/40'
+                        : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                    }`}
+                  >
+                    عملاق هجوم
+                  </button>
+                </div>
+              </div>
+
+              {/* Mindless Titans */}
+              <div className="flex flex-col gap-1.5 border-t border-white/8 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-amber-200">بلا عقل (Mindless)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() => engineRef.current?.spawnMindlessTitan()}
+                    className="cursor-pointer rounded-xl bg-amber-500/18 px-2.5 py-2 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-500/32"
+                  >
+                    +1 عملاق
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.spawnMindlessBatch(3)}
+                    className="cursor-pointer rounded-xl bg-amber-500/12 px-2.5 py-2 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-500/26"
+                  >
+                    +3 عمالقة
+                  </button>
+                </div>
+              </div>
+
+              {/* Abnormal Titans */}
+              <div className="flex flex-col gap-1.5 border-t border-white/8 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-rose-200">شاذون (Abnormal)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalTitan()}
+                    className="cursor-pointer rounded-xl bg-rose-500/24 px-2.5 py-2 text-[11px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/38"
+                  >
+                    +1 عشوائي
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalBatch(3)}
+                    className="cursor-pointer rounded-xl bg-rose-500/16 px-2.5 py-2 text-[11px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/30"
+                  >
+                    +3 شاذون
+                  </button>
+                </div>
+                <span className="mt-1 text-[10px] font-semibold text-slate-400">ترسبين حسب السلوك</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalTitan('sprint')}
+                    className="cursor-pointer rounded-lg bg-white/6 px-2 py-1.5 text-[10px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/25"
+                  >
+                    يركض بسرعة
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalTitan('quadruped')}
+                    className="cursor-pointer rounded-lg bg-white/6 px-2 py-1.5 text-[10px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/25"
+                  >
+                    على أربع
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalTitan('jumper')}
+                    className="cursor-pointer rounded-lg bg-white/6 px-2 py-1.5 text-[10px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/25"
+                  >
+                    يقفز بالفم
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalTitan('selfHug')}
+                    className="cursor-pointer rounded-lg bg-white/6 px-2 py-1.5 text-[10px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/25"
+                  >
+                    يحضن نفسه
+                  </button>
+                  <button
+                    onClick={() => engineRef.current?.spawnAbnormalTitan('flail')}
+                    className="col-span-2 cursor-pointer rounded-lg bg-white/6 px-2 py-1.5 text-[10px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/25"
+                  >
+                    أيدٍ عشوائية غريبة
+                  </button>
+                </div>
+              </div>
+
+              {/* Arena Utility */}
+              <div className="flex flex-col gap-1.5 border-t border-white/8 pt-2.5">
+                <button
+                  onClick={() => engineRef.current?.clearLivingMindlessTitans()}
+                  className="cursor-pointer rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] font-semibold text-slate-200 transition-colors hover:bg-white/12"
+                >
+                  مسح العمالقة
+                </button>
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* Clean, Calm Side Menu (No Physics Tuning) */}
       {hud.started && systemOpen && (
         <aside
           dir="rtl"
-          className="fixed right-52 top-20 bottom-28 z-30 flex max-h-[540px] w-72 max-w-[calc(100vw-14rem)] flex-col overflow-hidden rounded-xl border border-white/15 bg-[rgba(15,20,26,0.92)] text-white shadow-[0_16px_40px_rgba(0,0,0,0.55)] backdrop-blur-md"
+          className="fixed bottom-20 right-4 z-30 flex max-h-[min(500px,70vh)] w-64 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-slate-950/85 text-slate-100 shadow-[0_20px_50px_rgba(0,0,0,0.45)] backdrop-blur-md"
         >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-white/12 px-3.5 py-2.5">
-            <div className="flex items-center gap-2 text-sm font-bold tracking-wide">
-              <SlidersHorizontal className="h-4 w-4 text-amber-400" />
-              <span className="font-hud">System</span>
+          <div className="flex items-center justify-between border-b border-white/8 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <img
+                src="/assets/aistudio/___1___1__a8da4a53.png"
+                alt=""
+                className="h-5 w-5 object-contain"
+              />
+              <span className="text-sm font-bold text-white/95">القائمة</span>
             </div>
             <button
               onClick={() => setSystemOpen(false)}
-              className="cursor-pointer rounded p-1 text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+              className="cursor-pointer rounded-lg p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
               title="إغلاق"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Divided Tabs: Physics | Testing */}
-          <div className="grid grid-cols-2 gap-1 border-b border-white/10 bg-black/25 p-1.5 text-xs font-bold">
-            <button
-              onClick={() => setSystemTab('physics')}
-              className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-md py-1.5 transition-colors ${
-                systemTab === 'physics'
-                  ? 'bg-amber-500 text-stone-950 shadow'
-                  : 'text-white/75 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span className="font-hud">Physics</span>
-            </button>
-            <button
-              onClick={() => setSystemTab('testing')}
-              className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-md py-1.5 transition-colors ${
-                systemTab === 'testing'
-                  ? 'bg-emerald-500 text-stone-950 shadow'
-                  : 'text-white/75 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <FlaskConical className="h-3.5 w-3.5" />
-              <span className="font-hud">Testing</span>
-            </button>
-          </div>
+          <div className="titan-scroll flex-1 overflow-y-auto p-3">
+            {isTitanForm ? (
+              <div className="flex flex-col gap-2 text-xs">
+                <button
+                  onClick={() => engineRef.current?.fillTitanHp()}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200"
+                >
+                  <Heart className="h-4 w-4 text-emerald-400" />
+                  <span>استعادة دم العملاق</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.debugHealAllTitanParts()}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-sky-500/20 hover:text-sky-200"
+                >
+                  <Cross className="h-4 w-4 text-sky-400" />
+                  <span>علاج كل الأجزاء</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.debugTeleportToSky()}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-amber-500/20 hover:text-amber-200"
+                >
+                  <ArrowUp className="h-4 w-4 text-amber-300" />
+                  <span>رفع للسماء</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.respawnTargetScout()}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-cyan-500/20 hover:text-cyan-200"
+                >
+                  <UserCheck className="h-4 w-4 text-cyan-300" />
+                  <span>إعادة إحياء الهدف</span>
+                </button>
 
-          {/* Body */}
-          <div className="titan-scroll flex-1 overflow-y-auto p-3.5">
-            {systemTab === 'physics' ? (
-              <div className="flex flex-col gap-3.5 text-[11px]">
-                <label className="flex flex-col gap-1">
-                  <div className="flex justify-between text-white/85">
-                    <span>مدى الخطاف</span>
-                    <span className="font-hud text-amber-300">{tuning.maxRange}m</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={80}
-                    max={500}
-                    step={10}
-                    value={tuning.maxRange}
-                    onChange={(e) => updateTuning({ maxRange: Number(e.target.value) })}
-                    className="odm-slider"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <div className="flex justify-between text-white/85">
-                    <span>قوة السحب</span>
-                    <span className="font-hud text-amber-300">{tuning.reelForce}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={40}
-                    max={180}
-                    step={2}
-                    value={tuning.reelForce}
-                    onChange={(e) => updateTuning({ reelForce: Number(e.target.value) })}
-                    className="odm-slider"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <div className="flex justify-between text-white/85">
-                    <span>دفع الغاز</span>
-                    <span className="font-hud text-amber-300">{tuning.gasThrust}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={50}
-                    max={200}
-                    step={2}
-                    value={tuning.gasThrust}
-                    onChange={(e) => updateTuning({ gasThrust: Number(e.target.value) })}
-                    className="odm-slider"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <div className="flex justify-between text-white/85">
-                    <span>الجاذبية</span>
-                    <span className="font-hud text-amber-300">{tuning.gravity}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={15}
-                    max={70}
-                    step={1}
-                    value={tuning.gravity}
-                    onChange={(e) => updateTuning({ gravity: Number(e.target.value) })}
-                    className="odm-slider"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <div className="flex justify-between text-white/85">
-                    <span>حساسية الكاميرا</span>
-                    <span className="font-hud text-amber-300">{tuning.mouseSensitivity.toFixed(1)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.4}
-                    max={2.2}
-                    step={0.1}
-                    value={tuning.mouseSensitivity}
-                    onChange={(e) => updateTuning({ mouseSensitivity: Number(e.target.value) })}
-                    className="odm-slider"
-                  />
-                </label>
-
-                <div className="flex flex-col gap-2 border-t border-white/10 pt-3">
-                  <span className="text-white/70">وضع الخطاف:</span>
-                  <div className="grid grid-cols-2 gap-1.5">
+                <details className="mt-1 rounded-xl border border-white/8 bg-white/[0.03]">
+                  <summary className="cursor-pointer select-none px-3.5 py-2.5 text-[11px] font-semibold text-slate-300 hover:text-white">
+                    أدوات تجربة الضرر
+                  </summary>
+                  <div className="flex flex-col gap-2 px-2.5 pb-3 pt-1">
                     <button
-                      onClick={() => updateTuning({ grappleMode: 'hold' })}
-                      className={`cursor-pointer rounded px-2 py-1.5 font-semibold transition-colors ${
-                        tuning.grappleMode === 'hold'
-                          ? 'bg-amber-500 text-stone-950'
-                          : 'bg-white/10 text-white/80 hover:bg-white/20'
-                      }`}
+                      onClick={() => engineRef.current?.debugBlastTitanFace()}
+                      className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-red-500/15 px-2.5 py-2 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-500/28"
                     >
-                      ضغط مستمر
+                      <Zap className="h-3.5 w-3.5 text-amber-300" />
+                      <span>تفجير الوجه بالرمح</span>
                     </button>
-                    <button
-                      onClick={() => updateTuning({ grappleMode: 'toggle' })}
-                      className={`cursor-pointer rounded px-2 py-1.5 font-semibold transition-colors ${
-                        tuning.grappleMode === 'toggle'
-                          ? 'bg-amber-500 text-stone-950'
-                          : 'bg-white/10 text-white/80 hover:bg-white/20'
-                      }`}
-                    >
-                      تبديل بنقرة
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          ['head', 'الرأس'],
+                          ['upperTorso', 'الجذع العلوي'],
+                          ['lowerTorso', 'الجذع السفلي'],
+                          ['rightUpperArm', 'عضد أيمن'],
+                          ['leftUpperArm', 'عضد أيسر'],
+                          ['rightLowerArm', 'ساعد أيمن'],
+                          ['leftLowerArm', 'ساعد أيسر'],
+                          ['rightHand', 'يد يمنى'],
+                          ['leftHand', 'يد يسرى'],
+                          ['rightUpperLeg', 'فخذ أيمن'],
+                          ['leftUpperLeg', 'فخذ أيسر'],
+                          ['rightLowerLeg', 'ساق يمنى'],
+                          ['leftLowerLeg', 'ساق يسرى'],
+                          ['rightFoot', 'قدم يمنى'],
+                          ['leftFoot', 'قدم يسرى'],
+                        ] as Array<[TitanPartKey, string]>
+                      ).map(([key, label]) => {
+                        const isLost = hud.titanParts[key].state !== 'ok';
+                        return (
+                          <button
+                            key={key}
+                            onClick={() => engineRef.current?.debugDamageTitanPart(key)}
+                            className={`cursor-pointer rounded-lg px-2 py-1.5 text-[10px] font-semibold transition-colors ${
+                              key === 'lowerTorso'
+                                ? 'col-span-2 bg-white/8 text-amber-200 hover:bg-amber-500/25'
+                                : isLost
+                                  ? 'bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                                  : 'bg-white/6 text-slate-200 hover:bg-red-500/25'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                </details>
 
-                  <button
-                    onClick={() => updateTuning({ autoReel: !tuning.autoReel })}
-                    className={`cursor-pointer rounded px-2.5 py-1.5 font-semibold transition-colors ${
-                      tuning.autoReel
-                        ? 'bg-amber-500/90 text-stone-950'
-                        : 'bg-white/10 text-white/80 hover:bg-white/20'
-                    }`}
-                  >
-                    سحب تلقائي: {tuning.autoReel ? 'مفعل' : 'يدوي (Shift)'}
-                  </button>
-                </div>
-              </div>
-            ) : isTitanForm ? (
-              <div className="flex flex-col gap-3 text-[11px]">
-                {/* Titan Testing Controls */}
-                <div className="flex flex-col gap-1.5">
-                  <button
-                    onClick={() => engineRef.current?.fillTitanHp()}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600/85 px-3 py-2 font-bold text-white transition-colors hover:bg-emerald-500"
-                  >
-                    <Heart className="h-3.5 w-3.5" />
-                    <span>زيادة دم العملاق (100%)</span>
-                  </button>
-
-                  <button
-                    onClick={() => engineRef.current?.debugHealAllTitanParts()}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-sky-600/85 px-3 py-2 font-bold text-white transition-colors hover:bg-sky-500"
-                  >
-                    <Cross className="h-3.5 w-3.5" />
-                    <span>علاج جميع أجزاء العملاق</span>
-                  </button>
-
-                  <button
-                    onClick={() => engineRef.current?.debugTeleportToSky()}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-amber-400/45 bg-amber-600/35 px-3 py-2 font-bold text-amber-100 transition-colors hover:bg-amber-600/55"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
-                    <span>نقل عالياً للسماء (FreeFall)</span>
-                  </button>
-
-                  <button
-                    onClick={() => engineRef.current?.respawnTargetScout()}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-cyan-400/45 bg-cyan-600/30 px-3 py-2 font-bold text-cyan-100 transition-colors hover:bg-cyan-600/50"
-                  >
-                    <UserCheck className="h-3.5 w-3.5 text-cyan-300" />
-                    <span>إعادة إحياء اللاعب الهدف (للإمساك)</span>
-                  </button>
-
-                  <button
-                    onClick={() => engineRef.current?.debugBlastTitanFace()}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-red-400/55 bg-red-600/35 px-3 py-2 font-bold text-red-100 transition-colors hover:bg-red-600/55"
-                  >
-                    <Zap className="h-3.5 w-3.5 text-amber-300" />
-                    <span>تفجير وجه العملاق برمح الرعد</span>
-                  </button>
-                </div>
-
-                {/* Split 15-Part Titan Dismemberment Test Triggers */}
-                <div className="border-t border-white/10 pt-2.5">
-                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
-                    <Scissors className="h-3.5 w-3.5" />
-                    <span>قطع أجزاء العملاق (15 جزء)</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(
-                      [
-                        ['head', 'الرأس'],
-                        ['upperTorso', 'الجذع العلوي'],
-                        ['lowerTorso', 'الجذع السفلي'],
-                        ['rightUpperArm', 'ذراع علوية يمنى'],
-                        ['leftUpperArm', 'ذراع علوية يسرى'],
-                        ['rightLowerArm', 'ذراع سفلية يمنى'],
-                        ['leftLowerArm', 'ذراع سفلية يسرى'],
-                        ['rightHand', 'اليد اليمنى'],
-                        ['leftHand', 'اليد اليسرى'],
-                        ['rightUpperLeg', 'فخذ أيمن'],
-                        ['leftUpperLeg', 'فخذ أيسر'],
-                        ['rightLowerLeg', 'ساق سفلية يمنى'],
-                        ['leftLowerLeg', 'ساق سفلية يسرى'],
-                        ['rightFoot', 'القدم اليمنى'],
-                        ['leftFoot', 'القدم اليسرى'],
-                      ] as Array<[TitanPartKey, string]>
-                    ).map(([key, label]) => {
-                      const isLost = hud.titanParts[key].state !== 'ok';
-                      return (
-                        <button
-                          key={key}
-                          onClick={() => engineRef.current?.debugDamageTitanPart(key)}
-                          className={`cursor-pointer rounded border px-2 py-1.5 text-[10px] font-bold transition-colors ${
-                            key === 'lowerTorso'
-                              ? 'col-span-2 border-orange-500/45 bg-orange-600/25 text-orange-200 hover:bg-orange-600/45'
-                              : isLost
-                                ? 'border-sky-400/45 bg-sky-500/20 text-sky-200 hover:bg-sky-500/35'
-                                : 'border-white/15 bg-white/10 text-white/90 hover:border-red-400/50 hover:bg-red-500/35'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Full Restart Button */}
                 <button
                   onClick={handleReset}
-                  className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-white/15 bg-white/10 px-3 py-2 font-bold text-white transition-colors hover:bg-white/20"
+                  className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 font-semibold text-slate-200 transition-colors hover:bg-white/12"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>إعادة ضبط كاملة (O)</span>
+                  <span>إعادة ضبط</span>
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 text-[11px]">
-                {/* Quick Vitals & Utility Actions */}
-                <div className="flex flex-col gap-1.5">
-                  <button
-                    onClick={() => engineRef.current?.fillHp()}
-                    disabled={hud.dead}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600/85 px-3 py-2 font-bold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Heart className="h-3.5 w-3.5" />
-                    <span>ملء الدم (100%)</span>
-                  </button>
+              <div className="flex flex-col gap-2 text-xs">
+                <button
+                  onClick={() => engineRef.current?.fillHp()}
+                  disabled={hud.dead}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-emerald-500/20 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Heart className="h-4 w-4 text-emerald-400" />
+                  <span>ملء الدم</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.refillAmmo()}
+                  disabled={hud.dead}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-sky-500/20 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Package className="h-4 w-4 text-sky-400" />
+                  <span>تعبئة السيوف والرماح</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.bandageAllWounds()}
+                  disabled={hud.dead}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Cross className="h-4 w-4 text-rose-400" />
+                  <span>تضميد الإصابات</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.debugTeleportToSky()}
+                  className="flex cursor-pointer items-center justify-start gap-2.5 rounded-xl bg-white/6 px-3.5 py-2.5 font-semibold text-slate-100 transition-colors hover:bg-amber-500/20 hover:text-amber-200"
+                >
+                  <ArrowUp className="h-4 w-4 text-amber-300" />
+                  <span>رفع للسماء</span>
+                </button>
 
-                  <button
-                    onClick={() => engineRef.current?.refillAmmo()}
-                    disabled={hud.dead}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-sky-600/85 px-3 py-2 font-bold text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Package className="h-3.5 w-3.5" />
-                    <span>تعبئة السيوف والرماح (Refill)</span>
-                  </button>
-
-                  <button
-                    onClick={() => engineRef.current?.bandageAllWounds()}
-                    disabled={hud.dead}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-slate-100 px-3 py-2 font-bold text-stone-900 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Cross className="h-3.5 w-3.5 text-red-600" />
-                    <span>علاج / تضميد الأجزاء المصابة</span>
-                  </button>
-                  <button
-                    onClick={() => engineRef.current?.debugTeleportToSky()}
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-amber-400/45 bg-amber-600/30 px-3 py-2 font-bold text-amber-100 transition-colors hover:bg-amber-600/50"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5 text-amber-300" />
-                    <span>نقل عالياً للسماء (FreeFall)</span>
-                  </button>
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      onClick={() => engineRef.current?.debugTriggerGrabbed(true)}
-                      disabled={hud.dead}
-                      className="flex cursor-pointer items-center justify-center gap-1 rounded-md border border-amber-400/45 bg-amber-500/20 px-2 py-2 text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-500/35 disabled:opacity-40"
-                    >
-                      <Hand className="h-3 w-3" />
-                      <span>إمساك (مع شفرة)</span>
-                    </button>
-                    <button
-                      onClick={() => engineRef.current?.debugTriggerGrabbed(false)}
-                      disabled={hud.dead}
-                      className="flex cursor-pointer items-center justify-center gap-1 rounded-md border border-red-400/45 bg-red-500/20 px-2 py-2 text-[10px] font-bold text-red-200 transition-colors hover:bg-red-500/35 disabled:opacity-40"
-                    >
-                      <Hand className="h-3 w-3" />
-                      <span>إمساك (بدون شفرة)</span>
-                    </button>
-                    <button
-                      onClick={() => engineRef.current?.debugTriggerGrabbedSpear()}
-                      disabled={hud.dead}
-                      className="col-span-2 flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-orange-400/55 bg-orange-500/25 px-2 py-2 text-[10px] font-bold text-orange-100 transition-colors hover:bg-orange-500/40 disabled:opacity-40"
-                    >
-                      <Zap className="h-3 w-3 text-amber-300" />
-                      <span>إمساك (مع رمح رعد)</span>
-                    </button>
+                <details className="mt-1 rounded-xl border border-white/8 bg-white/[0.03]">
+                  <summary className="cursor-pointer select-none px-3.5 py-2.5 text-[11px] font-semibold text-slate-300 hover:text-white">
+                    أدوات تجربة الضرر والإمساك
+                  </summary>
+                  <div className="flex flex-col gap-2 px-2.5 pb-3 pt-1">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => engineRef.current?.debugTriggerGrabbed(true)}
+                        disabled={hud.dead}
+                        className="flex cursor-pointer items-center justify-center gap-1 rounded-lg bg-white/8 px-2 py-2 text-[10px] font-semibold text-slate-200 transition-colors hover:bg-amber-500/25 disabled:opacity-40"
+                      >
+                        <Hand className="h-3 w-3 text-amber-300" />
+                        <span>إمساك (سيف)</span>
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTriggerGrabbed(false)}
+                        disabled={hud.dead}
+                        className="flex cursor-pointer items-center justify-center gap-1 rounded-lg bg-white/8 px-2 py-2 text-[10px] font-semibold text-slate-200 transition-colors hover:bg-red-500/25 disabled:opacity-40"
+                      >
+                        <Hand className="h-3 w-3 text-red-300" />
+                        <span>إمساك (أعزل)</span>
+                      </button>
+                      <button
+                        onClick={() => engineRef.current?.debugTriggerGrabbedSpear()}
+                        disabled={hud.dead}
+                        className="col-span-2 flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-white/8 px-2 py-2 text-[10px] font-semibold text-slate-200 transition-colors hover:bg-orange-500/25 disabled:opacity-40"
+                      >
+                        <Zap className="h-3 w-3 text-amber-300" />
+                        <span>إمساك (رمح رعد)</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1 pt-1 text-[10px] font-semibold text-slate-400">
+                      <Scissors className="h-3 w-3" />
+                      <span>فصل الأعضاء</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          ['head', 'الرأس'],
+                          ['upperTorso', 'الصدر'],
+                          ['lowerTorso', 'الجذع السفلي'],
+                          ['rightArm', 'ذراع يمنى'],
+                          ['leftArm', 'ذراع يسرى'],
+                          ['rightLeg', 'ساق يمنى'],
+                          ['leftLeg', 'ساق يسرى'],
+                        ] as Array<[BodyPartKey, string]>
+                      ).map(([key, label]) => {
+                        const alreadyGone =
+                          hud.bodyParts[key].state === 'severed' ||
+                          hud.bodyParts[key].state === 'bandaged' ||
+                          hud.bodyParts[key].state === 'regenerating';
+                        return (
+                          <button
+                            key={key}
+                            onClick={() => engineRef.current?.debugSeverPart(key)}
+                            disabled={hud.dead || alreadyGone}
+                            className={`cursor-pointer rounded-lg px-2 py-1.5 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                              key === 'lowerTorso'
+                                ? 'col-span-2 bg-white/8 text-amber-200 hover:bg-amber-500/25'
+                                : 'bg-white/6 text-slate-200 hover:bg-red-500/25'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <p className="text-center text-[10px] text-white/60">
-                    التضميد يوقف نزيف الأطراف ويبطئ نزيف الجذع السفلي فقط
-                  </p>
-                </div>
+                </details>
 
-                {/* Limb Dismemberment Test Triggers */}
-                <div className="border-t border-white/10 pt-2.5">
-                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold text-red-300">
-                    <Scissors className="h-3.5 w-3.5" />
-                    <span>فصل الأعضاء للتجربة</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(
-                      [
-                        ['head', 'فصل الرأس'],
-                        ['upperTorso', 'فصل الصدر'],
-                        ['lowerTorso', 'فصل السفلي'],
-                        ['rightArm', 'الذراع اليمنى'],
-                        ['leftArm', 'الذراع اليسرى'],
-                        ['rightLeg', 'الساق اليمنى'],
-                        ['leftLeg', 'الساق اليسرى'],
-                      ] as Array<[BodyPartKey, string]>
-                    ).map(([key, label]) => {
-                      const alreadyGone =
-                        hud.bodyParts[key].state === 'severed' ||
-                        hud.bodyParts[key].state === 'bandaged' ||
-                        hud.bodyParts[key].state === 'regenerating';
-                      return (
-                        <button
-                          key={key}
-                          onClick={() => engineRef.current?.debugSeverPart(key)}
-                          disabled={hud.dead || alreadyGone}
-                          className={`cursor-pointer rounded border px-2 py-1.5 text-[10px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                            key === 'head' || key === 'upperTorso'
-                              ? 'border-red-500/45 bg-red-600/25 text-red-200 hover:bg-red-600/45'
-                              : key === 'lowerTorso'
-                                ? 'col-span-2 border-orange-500/45 bg-orange-600/25 text-orange-200 hover:bg-orange-600/45'
-                                : 'border-white/15 bg-white/10 text-white/90 hover:bg-red-500/35 hover:border-red-400/50'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Full Restart Button */}
                 <button
                   onClick={handleReset}
-                  className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-white/15 bg-white/10 px-3 py-2 font-bold text-white transition-colors hover:bg-white/20"
+                  className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 font-semibold text-slate-200 transition-colors hover:bg-white/12"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>إعادة ضبط كاملة (O)</span>
+                  <span>إعادة ضبط</span>
                 </button>
               </div>
             )}
@@ -1980,181 +2038,138 @@ export default function App() {
         </aside>
       )}
 
-      {/* Collapsible Bottom Control & System Dock (zero viewport clutter) */}
+      {/* Calm, Minimal Collapsible Bottom Control Dock */}
       {hud.started && (
-        <div className="fixed bottom-4 left-1/2 z-20 flex w-full max-w-[min(920px,95vw)] -translate-x-1/2 flex-col items-center">
-          {/* Collapse / Expand tab */}
+        <div className="fixed bottom-3.5 left-1/2 z-20 flex w-fit max-w-[96vw] -translate-x-1/2 flex-col items-center">
           <button
             onClick={() => setDockOpen((v) => !v)}
-            className="mb-1 flex cursor-pointer items-center gap-1.5 rounded-t-md bg-[rgba(18,22,28,0.82)] px-3 py-1 text-[11px] font-semibold text-white/90 transition-colors hover:bg-[rgba(18,22,28,0.95)] whitespace-nowrap shrink-0"
+            className="mb-1 flex cursor-pointer items-center gap-1 rounded-full border border-white/10 bg-slate-950/70 px-3 py-0.5 text-[10px] font-medium text-slate-200/90 backdrop-blur-md transition-colors hover:bg-slate-900/90 whitespace-nowrap"
             title="H"
           >
-            {dockOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
-            <span>{dockOpen ? 'إخفاء الشريط (H)' : 'إظهار التحكم (H)'}</span>
+            {dockOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
+            <span>{dockOpen ? 'إخفاء (H)' : 'التحكم (H)'}</span>
           </button>
 
           {dockOpen && (
-            <div className="w-full rounded-lg border border-white/15 bg-[rgba(18,22,28,0.86)] px-4 py-2.5 text-white shadow-[0_10px_30px_rgba(0,0,0,0.4)]">
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-2xl border border-white/10 bg-slate-950/78 px-4 py-2 text-slate-100 shadow-[0_12px_32px_rgba(0,0,0,0.35)] backdrop-blur-md">
+              {/* Essential Keycaps Only */}
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
+                <span className="whitespace-nowrap">
+                  <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">WASD</kbd>
+                  حركة
+                </span>
+                {hud.role === 'human' ? (
+                  <>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">Q/E</kbd>
+                      خطاف
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">LMB</kbd>
+                      {hud.weaponMode === 'spears' ? 'رمح' : 'ضرب'}
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">T</kbd>
+                      سلاح
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">R</kbd>
+                      تعبئة
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">Space</kbd>
+                      قفز / غاز
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">R</kbd>
+                      قتال / إمساك
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">M1</kbd>
+                      هجوم
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">X</kbd>
+                      صراخ
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">Z</kbd>
+                      تجمد
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">G</kbd>
+                      دخول / خروج
+                    </span>
+                  </>
+                )}
+                <span className="whitespace-nowrap">
+                  <kbd className="font-hud ml-1 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">I</kbd>
+                  {getCameraModeLabel(hud.camViewMode)}
+                </span>
+              </div>
 
-              {/* Compact single-row keycap legend + quick action buttons */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] font-semibold text-white/85">
-                  <span className="whitespace-nowrap">
-                    <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">WASD</kbd>
-                    {hud.role === 'shifter' ? 'حركة' : 'حركة / دوران'}
-                  </span>
-                  {hud.role === 'human' ? (
-                    <>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">Q</kbd>
-                        خطاف يسار
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">E</kbd>
-                        خطاف يمين
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">Space</kbd>
-                        قفز / تسريع
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">Space×2</kbd>
-                        ميغاداش
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">A/S/D×2</kbd>
-                        دودج
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">LMB</kbd>
-                        {hud.weaponMode === 'spears' ? 'إطلاق رمح' : 'ضرب / دوران'}
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">T</kbd>
-                        تبديل السلاح
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">R</kbd>
-                        رمي/تعبئة السيوف
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">F</kbd>
-                        تضميد (محطة العلاج)
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">Shift</kbd>
-                        ركض
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">Space</kbd>
-                        قفز
-                      </span>
-                      <span className="whitespace-nowrap">
-                        <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">C / Ctrl</kbd>
-                        انزلاق
-                      </span>
-                      <span className="whitespace-nowrap text-amber-300">
-                        <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">R</kbd>
-                        إمساك / قتال
-                      </span>
-                      {hud.titanCombatMode === 'grab' ? (
-                        <>
-                          <span className="whitespace-nowrap text-cyan-300">
-                            <kbd className="font-hud ml-1 rounded bg-cyan-500/25 px-1.5 py-0.5 text-[10px] text-cyan-200">Q / E</kbd>
-                            إمساك / إنزال
-                          </span>
-                          <span className="whitespace-nowrap text-sky-300">
-                            <kbd className="font-hud ml-1 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-200">M1 / Y</kbd>
-                            رمي / أكل
-                          </span>
-                          <span className="whitespace-nowrap text-amber-300">
-                            <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">F</kbd>
-                            خروج وتثبيت (40ث)
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="whitespace-nowrap text-sky-300">
-                            <kbd className="font-hud ml-1 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] text-sky-200">M1 / Q / E</kbd>
-                            لكمة ثقيلة / ركلة (2ث)
-                          </span>
-                          <span className="whitespace-nowrap text-cyan-300">
-                            <kbd className="font-hud ml-1 rounded bg-cyan-500/25 px-1.5 py-0.5 text-[10px] text-cyan-200">T</kbd>
-                            تصلب (30ث)
-                          </span>
-                          <span className="whitespace-nowrap text-amber-300">
-                            <kbd className="font-hud ml-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-200">F</kbd>
-                            دفاع X
-                          </span>
-                        </>
-                      )}
-                      <span className="whitespace-nowrap text-sky-200">
-                        <kbd className="font-hud ml-1 rounded bg-sky-400/25 px-1.5 py-0.5 text-[10px] text-sky-100">Z</kbd>
-                        تجمد (60ث)
-                      </span>
-                      <span className="whitespace-nowrap text-yellow-300">
-                        <kbd className="font-hud ml-1 rounded bg-yellow-500/25 px-1.5 py-0.5 text-[10px] text-yellow-200">X</kbd>
-                        صراخ / شفاء
-                      </span>
-                      <span className="whitespace-nowrap text-rose-300">
-                        <kbd className="font-hud ml-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] text-rose-200">G</kbd>
-                        خروج جزئي / جوي / دخول
-                      </span>
-                    </>
-                  )}
-                  <span className="whitespace-nowrap">
-                    <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">I</kbd>
-                    الكاميرا ({getCameraModeLabel(hud.camViewMode)})
-                  </span>
-                  <span className="whitespace-nowrap">
-                    <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">O</kbd>
-                    إعادة
-                  </span>
-                  <span className="whitespace-nowrap">
-                    <kbd className="font-hud ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px]">²</kbd>
-                    قفل / حر
-                  </span>
-                </div>
+              <div className="hidden h-5 w-px bg-white/12 sm:block" />
 
-                <div className="flex items-center gap-1.5 shrink-0">
+              {/* Quiet Action Buttons */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => {
+                    setSystemOpen((v) => {
+                      const next = !v;
+                      if (next) engineRef.current?.unlockCursor();
+                      return next;
+                    });
+                  }}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    systemOpen
+                      ? 'bg-white/20 text-white'
+                      : 'bg-white/8 text-slate-200 hover:bg-white/15 hover:text-white'
+                  }`}
+                >
+                  <Menu className="h-3.5 w-3.5" />
+                  <span>القائمة</span>
+                </button>
+
+                <button
+                  onClick={toggleSound}
+                  className="flex cursor-pointer items-center justify-center rounded-xl bg-white/8 p-1.5 text-slate-200 transition-colors hover:bg-white/15 hover:text-white"
+                  title={soundEnabled ? 'كتم الصوت' : 'تشغيل الصوت'}
+                >
+                  {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                </button>
+
+                <button
+                  onClick={handleReset}
+                  className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/8 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:bg-white/15 hover:text-white whitespace-nowrap shrink-0"
+                  title="O"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>إعادة</span>
+                </button>
+
+                {!hud.mindlessArenaActive ? (
                   <button
                     onClick={() => {
-                      setSystemOpen((v) => {
-                        const next = !v;
-                        if (next) engineRef.current?.unlockCursor();
-                        return next;
-                      });
+                      setArenaPanelOpen(true);
+                      engineRef.current?.enterMindlessArena();
                     }}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      systemOpen
-                        ? 'bg-amber-500 text-stone-950'
-                        : 'bg-white/10 text-white/90 hover:bg-white/20'
-                    }`}
+                    className="flex cursor-pointer items-center gap-1 rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/35 whitespace-nowrap shrink-0"
+                    title="ساحة تجربة العمالقة"
                   >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span className="font-hud">System</span>
+                    <span>ساحة العمالقة</span>
                   </button>
-
+                ) : (
                   <button
-                    onClick={() => updateTuning({ soundEnabled: !tuning.soundEnabled })}
-                    className="flex cursor-pointer items-center justify-center rounded bg-white/10 p-1.5 text-white/90 transition-colors hover:bg-white/20"
-                    title={tuning.soundEnabled ? 'كتم الصوت' : 'تشغيل الصوت'}
+                    onClick={() => engineRef.current?.exitMindlessArena()}
+                    className="flex cursor-pointer items-center gap-1 rounded-xl bg-rose-500/28 px-2.5 py-1.5 text-[11px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/42 whitespace-nowrap shrink-0"
+                    title="خروج من ساحة العمالقة"
                   >
-                    {tuning.soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                    <span>خروج من الساحة</span>
                   </button>
-
-                  <button
-                    onClick={handleReset}
-                    className="flex cursor-pointer items-center gap-1 rounded bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white/90 transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
-                    title="O"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>إعادة</span>
-                  </button>
-                </div>
+                )}
               </div>
             </div>
           )}
