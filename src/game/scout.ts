@@ -386,75 +386,201 @@ function makeCroppedShirtTexture(isBack: boolean): THREE.CanvasTexture {
 }
 
 /**
- * Iconic Attack Titan Shifter facial marks matching the user's attached reference images:
- * Parallel dark-crimson/rusty-brown curved vertical streaks descending beneath both eyes
- * along the cheeks + fine brow/outer-eye striations!
+ * Iconic Attack Titan Shifter facial marks matching the user's attached Eren reference images:
+ * Sharp wavy, tapering rusty-crimson/reddish-brown streaks radiating beneath both eyes
+ * and fanning downward across the cheeks + curved brow/temple striations (no stiff bar).
  */
 function makeShifterFaceMarksTexture(): THREE.CanvasTexture {
+  const size = 512;
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = size;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, 256, 256);
+  ctx.clearRect(0, 0, size, size);
 
-  const drawStreakSet = (side: -1 | 1) => {
-    const eyeX = 128 + side * 52;
-    const eyeY = 122;
+  const drawTaperedWavyStreak = (
+    sx: number,
+    sy: number,
+    ex: number,
+    ey: number,
+    baseW: number,
+    tipW: number,
+    curveBend: number,
+    waveAmp: number,
+    waveFreq: number,
+    wavePhase: number,
+    alphaScale = 1
+  ) => {
+    const steps = 28;
+    const leftPts: Array<[number, number]> = [];
+    const rightPts: Array<[number, number]> = [];
+    const centerPts: Array<[number, number]> = [];
 
-    // 5-6 distinct wavy descending cheek marks directly under eye socket
-    const streaks = [
-      { ox: -22, len: 68, curve: -8, w: 5.5 },
-      { ox: -10, len: 84, curve: -5, w: 6.2 },
-      { ox: 2, len: 92, curve: -2, w: 6.5 },
-      { ox: 14, len: 82, curve: 3, w: 5.8 },
-      { ox: 25, len: 66, curve: 7, w: 4.8 },
-      { ox: 34, len: 46, curve: 10, w: 3.6 },
-    ];
-    for (const s of streaks) {
-      const sx = eyeX + s.ox * side;
-      const sy = eyeY + 12;
-      const ex = sx + s.curve * side;
-      const ey = sy + s.len;
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
 
-      // Soft outer bruised-red halo
-      ctx.strokeStyle = 'rgba(138, 36, 32, 0.42)';
-      ctx.lineWidth = s.w + 3;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.quadraticCurveTo(sx + s.curve * side * 0.45 + Math.sin(s.ox) * 3, sy + s.len * 0.5, ex, ey);
-      ctx.stroke();
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      // Gentle quadratic arc + organic anime flame-like wave ripple
+      const arc = Math.sin(t * Math.PI) * curveBend;
+      const wave = Math.sin(t * Math.PI * waveFreq + wavePhase) * waveAmp * (0.28 + 0.72 * t);
+      const offset = arc + wave;
+      const cx = sx + dx * t + nx * offset;
+      const cy = sy + dy * t + ny * offset;
 
-      // Sharp deep-crimson inner muscle-scar line
-      ctx.strokeStyle = 'rgba(116, 24, 24, 0.92)';
-      ctx.lineWidth = s.w * 0.65;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.quadraticCurveTo(sx + s.curve * side * 0.45 + Math.sin(s.ox) * 3, sy + s.len * 0.5, ex, ey);
-      ctx.stroke();
+      // Smoothly swell slightly just under the root, then taper cleanly to a sharp tip
+      const rootRound = t < 0.08 ? 0.58 + (t / 0.08) * 0.42 : 1;
+      const taper = Math.pow(1 - t, 1.18);
+      const halfW = (tipW + (baseW - tipW) * taper) * 0.5 * rootRound;
+
+      centerPts.push([cx, cy]);
+      leftPts.push([cx - nx * halfW, cy - ny * halfW]);
+      rightPts.push([cx + nx * halfW, cy + ny * halfW]);
     }
 
-    // Subtle upper brow/temple radiating marks (matching reference #1 & #2)
-    ctx.strokeStyle = 'rgba(110, 26, 26, 0.68)';
-    ctx.lineWidth = 3.2;
-    for (let b = 0; b < 4; b++) {
-      const bx = eyeX + (-18 + b * 14) * side;
+    const tracePolygon = (pad: number) => {
       ctx.beginPath();
-      ctx.moveTo(bx, eyeY - 12);
-      ctx.lineTo(bx + (b - 1.5) * 3 * side, eyeY - 38 - (b === 1 || b === 2 ? 12 : 0));
-      ctx.stroke();
-    }
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const [cx, cy] = centerPts[i];
+        const [lx, ly] = leftPts[i];
+        const vx = lx - cx;
+        const vy = ly - cy;
+        const vlen = Math.hypot(vx, vy) || 1;
+        const extra = pad * (1 - t * 0.7);
+        const px = lx + (vx / vlen) * extra;
+        const py = ly + (vy / vlen) * extra;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      for (let i = steps; i >= 0; i--) {
+        const t = i / steps;
+        const [cx, cy] = centerPts[i];
+        const [rx, ry] = rightPts[i];
+        const vx = rx - cx;
+        const vy = ry - cy;
+        const vlen = Math.hypot(vx, vy) || 1;
+        const extra = pad * (1 - t * 0.7);
+        ctx.lineTo(rx + (vx / vlen) * extra, ry + (vy / vlen) * extra);
+      }
+      ctx.closePath();
+    };
 
-    // Subtle dark eye-socket tension lines matching Eren's reference frames
-    ctx.strokeStyle = 'rgba(72, 20, 20, 0.55)';
-    ctx.lineWidth = 3.5;
+    // Soft warm terracotta bruised halo around the scar edge
+    ctx.fillStyle = `rgba(156, 60, 40, ${(0.34 * alphaScale).toFixed(3)})`;
+    tracePolygon(3.4);
+    ctx.fill();
+
+    // Rich rusty reddish-brown main muscle-mark body
+    ctx.fillStyle = `rgba(128, 34, 24, ${(0.95 * alphaScale).toFixed(3)})`;
+    tracePolygon(0);
+    ctx.fill();
+
+    // Subtle deeper root darkening right below the eyelid rim
+    const rootGrad = ctx.createLinearGradient(sx, sy, sx + dx * 0.52, sy + dy * 0.52);
+    rootGrad.addColorStop(0, `rgba(82, 18, 15, ${(0.62 * alphaScale).toFixed(3)})`);
+    rootGrad.addColorStop(1, 'rgba(82, 18, 15, 0)');
+    ctx.fillStyle = rootGrad;
+    tracePolygon(0);
+    ctx.fill();
+
+    // Fine pale inner fibrous striation (seen in close-up Eren frames)
+    ctx.save();
+    ctx.strokeStyle = `rgba(196, 118, 92, ${(0.42 * alphaScale).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.2, baseW * 0.16);
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(eyeX - 24 * side, eyeY + 8);
-    ctx.quadraticCurveTo(eyeX, eyeY + 13, eyeX + 26 * side, eyeY + 7);
+    const maxI = Math.floor(steps * 0.78);
+    for (let i = 1; i <= maxI; i++) {
+      const [cx, cy] = centerPts[i];
+      if (i === 1) ctx.moveTo(cx, cy);
+      else ctx.lineTo(cx, cy);
+    }
     ctx.stroke();
+    ctx.restore();
   };
 
-  drawStreakSet(-1);
-  drawStreakSet(1);
+  const drawErenMarkSet = (side: -1 | 1) => {
+    const eyeX = 256 + side * 110;
+    const eyeY = 232;
+
+    // 7 distinct wavy tapering cheek streaks fanning outward beneath each eye
+    const underEyeStreaks = [
+      { ox: -50, oy: 18, ex: -44, ey: 96, bw: 9.5, bend: -5, wAmp: 3.4, wFreq: 2.3, phase: 0.4, a: 0.88 },
+      { ox: -32, oy: 26, ex: -32, ey: 146, bw: 12.2, bend: -7, wAmp: 4.4, wFreq: 2.6, phase: 1.2, a: 0.96 },
+      { ox: -12, oy: 31, ex: -16, ey: 184, bw: 13.8, bend: -4, wAmp: 4.8, wFreq: 2.8, phase: 2.0, a: 1.0 },
+      { ox: 10, oy: 31, ex: 6, ey: 188, bw: 14.0, bend: 4, wAmp: 5.0, wFreq: 2.7, phase: 0.9, a: 1.0 },
+      { ox: 30, oy: 26, ex: 30, ey: 158, bw: 12.4, bend: 9, wAmp: 4.6, wFreq: 2.5, phase: 2.4, a: 0.96 },
+      { ox: 49, oy: 18, ex: 56, ey: 122, bw: 10.6, bend: 12, wAmp: 3.8, wFreq: 2.2, phase: 0.2, a: 0.92 },
+      { ox: 65, oy: 7, ex: 80, ey: 76, bw: 8.4, bend: 11, wAmp: 2.8, wFreq: 1.9, phase: 1.5, a: 0.84 },
+    ];
+
+    for (const s of underEyeStreaks) {
+      drawTaperedWavyStreak(
+        eyeX + s.ox * side,
+        eyeY + s.oy,
+        eyeX + s.ex * side,
+        eyeY + s.ey,
+        s.bw,
+        1.1,
+        s.bend * side,
+        s.wAmp * side,
+        s.wFreq,
+        s.phase,
+        s.a
+      );
+    }
+
+    // Fine outer-corner temple striations fanning horizontally/diagonally beside each eye
+    const outerCornerStreaks = [
+      { ox: 64, oy: -4, ex: 92, ey: -18, bw: 6.4, bend: -3, a: 0.72 },
+      { ox: 60, oy: -12, ex: 90, ey: -36, bw: 6.0, bend: -5, a: 0.68 },
+      { ox: 52, oy: -20, ex: 82, ey: -54, bw: 5.6, bend: -6, a: 0.64 },
+    ];
+    for (const s of outerCornerStreaks) {
+      drawTaperedWavyStreak(
+        eyeX + s.ox * side,
+        eyeY + s.oy,
+        eyeX + s.ex * side,
+        eyeY + s.ey,
+        s.bw,
+        0.9,
+        s.bend * side,
+        1.8 * side,
+        2.0,
+        0.5,
+        s.a
+      );
+    }
+
+    // Subtle arched upper brow / inner-forehead radiating streaks (matching reference #1 & #3)
+    const browStreaks = [
+      { ox: -38, oy: -22, ex: -52, ey: -74, bw: 7.4, bend: -6, a: 0.76 },
+      { ox: -20, oy: -28, ex: -28, ey: -92, bw: 8.4, bend: -4, a: 0.82 },
+      { ox: 0, oy: -30, ex: -2, ey: -96, bw: 8.0, bend: 2, a: 0.78 },
+      { ox: 22, oy: -27, ex: 34, ey: -84, bw: 6.8, bend: 6, a: 0.68 },
+    ];
+    for (const s of browStreaks) {
+      drawTaperedWavyStreak(
+        eyeX + s.ox * side,
+        eyeY + s.oy,
+        eyeX + s.ex * side,
+        eyeY + s.ey,
+        s.bw,
+        0.9,
+        s.bend * side,
+        2.4 * side,
+        2.1,
+        1.1,
+        s.a
+      );
+    }
+  };
+
+  drawErenMarkSet(-1);
+  drawErenMarkSet(1);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -462,39 +588,52 @@ function makeShifterFaceMarksTexture(): THREE.CanvasTexture {
 }
 
 /** Annie Leonhart / Female Titan human shifter marks matching image_97693904.png:
- *  ONLY the neat curved rows of small rounded-rectangular/blocky reddish-brown marks under BOTH eyes!
- *  (No chin smear, no cheek slash, no jawline/neck band.) */
+ *  ONLY the neat curved rows of chunky rounded-rectangular/blocky reddish-brown marks under BOTH eyes,
+ *  enlarged so they read clearly and boldly on the character's face! */
 function makeFemaleShifterFaceMarksTexture(): THREE.CanvasTexture {
+  const size = 512;
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = size;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, 256, 256);
+  ctx.clearRect(0, 0, size, size);
 
   const drawUnderEyeRow = (side: -1 | 1) => {
-    const eyeX = 128 + side * 52;
-    const eyeY = 122;
+    const eyeX = 256 + side * 114;
+    const eyeY = 236;
 
-    // 6 clean neat chunky vertical rectangular dashes fanning gently beneath each eye
+    // 7 bold, neat chunky rounded-rectangular dashes fanning widely beneath each eye (~1.65x larger)
     const marks = [
-      { ox: -25, oy: 12, w: 5.5, h: 15, rot: -0.32 },
-      { ox: -15, oy: 17, w: 6.2, h: 19, rot: -0.2 },
-      { ox: -5, oy: 19, w: 6.6, h: 21, rot: -0.08 },
-      { ox: 5, oy: 19, w: 6.6, h: 21, rot: 0.08 },
-      { ox: 15, oy: 17, w: 6.2, h: 19, rot: 0.2 },
-      { ox: 25, oy: 12, w: 5.5, h: 15, rot: 0.32 },
+      { ox: -76, oy: 20, w: 15.5, h: 46, rot: -0.44 },
+      { ox: -52, oy: 34, w: 17.8, h: 58, rot: -0.30 },
+      { ox: -26, oy: 42, w: 19.5, h: 68, rot: -0.15 },
+      { ox: 0, oy: 45, w: 20.4, h: 72, rot: 0.0 },
+      { ox: 26, oy: 42, w: 19.5, h: 68, rot: 0.15 },
+      { ox: 52, oy: 34, w: 17.8, h: 58, rot: 0.30 },
+      { ox: 76, oy: 20, w: 15.5, h: 46, rot: 0.44 },
     ];
     for (const m of marks) {
       ctx.save();
       ctx.translate(eyeX + m.ox * side, eyeY + m.oy);
       ctx.rotate(m.rot * side);
-      ctx.fillStyle = 'rgba(118, 42, 36, 0.34)';
+
+      // Warm bruised reddish-brown soft outer halo
+      ctx.fillStyle = 'rgba(130, 44, 34, 0.38)';
       ctx.beginPath();
-      ctx.roundRect(-m.w * 0.62, -m.h * 0.56, m.w * 1.24, m.h * 1.12, 2.2);
+      ctx.roundRect(-m.w * 0.64, -m.h * 0.56, m.w * 1.28, m.h * 1.12, 6.2);
       ctx.fill();
-      ctx.fillStyle = 'rgba(92, 28, 24, 0.92)';
+
+      // Rich deep reddish-brown main rounded-block mark
+      ctx.fillStyle = 'rgba(98, 29, 24, 0.94)';
       ctx.beginPath();
-      ctx.roundRect(-m.w * 0.5, -m.h * 0.5, m.w, m.h, 1.6);
+      ctx.roundRect(-m.w * 0.5, -m.h * 0.5, m.w, m.h, 4.6);
       ctx.fill();
+
+      // Subtle inner vertical fiber highlight matching close-up anime detail
+      ctx.fillStyle = 'rgba(164, 78, 60, 0.24)';
+      ctx.beginPath();
+      ctx.roundRect(-m.w * 0.18, -m.h * 0.36, m.w * 0.36, m.h * 0.72, 2.2);
+      ctx.fill();
+
       ctx.restore();
     }
   };
