@@ -1,0 +1,6 @@
+{
+  "name": "ODM Prototype",
+  "description": "نموذج أولي ثلاثي الأبعاد لتجربة عدة المناورة متعددة الاتجاهات (ODM) بين الأبراج.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
