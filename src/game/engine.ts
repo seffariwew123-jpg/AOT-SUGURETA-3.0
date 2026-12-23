@@ -9,9 +9,11 @@ import { createFemaleTitanRig } from './femaleTitan';
 import { createTitanRig, TitanRig } from './titan';
 import {
   CustomTitanDesign,
+  applyBodyEditsToRig,
   attachCustomDesignToRig,
   detachCustomDesignFromRig,
   loadAllCustomTitanDesigns,
+  resetBodyEditsOnRig,
   syncCustomDesignOnRig,
 } from './customTitanData';
 import {
@@ -308,6 +310,7 @@ export class OdmEngine {
   private titanTripTimer = 0;
   private titanTripBuild = 0;
   private titanDamageSteamTimer = 0;
+  private titanHandBloodTimer = 0;
   private titanCombatMode: TitanCombatMode = 'grab';
   private titanNextPunchSide: 'right' | 'left' = 'right';
   private titanAttackAction: TitanAttackAction = 'none';
@@ -444,8 +447,11 @@ export class OdmEngine {
   private titanRoarWavePulse = 0;
   private titanRoarIntense = false;
   private femaleJawTear = 0;
+  private femaleJawTearHoldTimer = 0;
   private femaleJawTearSteamTimer = 0;
   private femaleJawTearBloodFired = false;
+  private titanWasCrawling = false;
+  private titanStandUpTimer = 0;
   private frozenTitan!: TitanRig;
   private frozenFemaleTitan!: TitanRig;
   private crystalStatueTitanType: TitanType = 'attack';
@@ -1493,6 +1499,9 @@ export class OdmEngine {
         stMap,
         useCarcass || this.titanPhase === 'explodeExit' ? this.titanCarcassExploded : false
       );
+      applyBodyEditsToRig(this.titan, activeDesign);
+    } else {
+      resetBodyEditsOnRig(this.titan);
     }
     for (let i = 0; i < this.archivedCarcasses.length; i++) {
       const c = this.archivedCarcasses[i];
@@ -1824,6 +1833,8 @@ export class OdmEngine {
     this.armoredLegArmorRegen = 0;
     this.titanTripTimer = 0;
     this.titanTripBuild = 0;
+    this.titanWasCrawling = false;
+    this.titanStandUpTimer = 0;
     this.titanFaceDamaged = false;
     this.titanEyeHealTimer = 0;
     this.pushHud();
@@ -1919,11 +1930,11 @@ export class OdmEngine {
   }
 
   private getTitanMovePenalty() {
-    return computeTitanMovePenalty(this.titanParts);
+    return computeTitanMovePenalty(this.titanParts, this.titanRegenTimers, this.getTitanPartRegenDuration());
   }
 
   private getTitanCombatCaps() {
-    return computeTitanCombatCaps(this.titanParts);
+    return computeTitanCombatCaps(this.titanParts, this.titanRegenTimers, this.getTitanPartRegenDuration());
   }
 
   private spawnKickRockBurst(origin: THREE.Vector3, forward: THREE.Vector3) {
@@ -2174,6 +2185,8 @@ export class OdmEngine {
     this.titanParts = this.createInitialTitanParts();
     this.titanRegenTimers = {};
     this.titanTripTimer = 0;
+    this.titanWasCrawling = false;
+    this.titanStandUpTimer = 0;
     this.titanBlocking = false;
     this.titanAttackAction = 'none';
     this.titanAttackTimer = 0;
@@ -2191,6 +2204,7 @@ export class OdmEngine {
     this.titanHardeningTimer = 0;
     this.titanHardeningAnim = 0;
     this.femaleJawTear = 0;
+    this.femaleJawTearHoldTimer = 0;
     this.femaleJawTearSteamTimer = 0;
     this.femaleJawTearBloodFired = false;
     this.titanRoarIntense = false;
@@ -3784,6 +3798,7 @@ export class OdmEngine {
     if (this.titanRoarIntense) {
       // Keep cheeks ripped wide open throughout the enhanced piercing scream!
       this.femaleJawTear = Math.max(this.femaleJawTear, 0.96);
+      this.femaleJawTearHoldTimer = Math.max(this.femaleJawTearHoldTimer, 1.4);
     }
     this.titanRoarAbilityTimer = this.TITAN_ROAR_DURATION;
     this.titanRoarWavePulse = this.titanRoarIntense ? 0.05 : 0.08;
@@ -6183,6 +6198,8 @@ export class OdmEngine {
     this.titanNapeOpen = 0;
     this.titanTripTimer = 0;
     this.titanTripBuild = 0;
+    this.titanWasCrawling = false;
+    this.titanStandUpTimer = 0;
     this.titanCombatMode = 'grab';
     this.titanNextPunchSide = 'right';
     this.titanAttackAction = 'none';
@@ -6243,6 +6260,7 @@ export class OdmEngine {
     this.titanRoarDistort = 0;
     this.titanRoarIntense = false;
     this.femaleJawTear = 0;
+    this.femaleJawTearHoldTimer = 0;
     this.femaleJawTearSteamTimer = 0;
     this.femaleJawTearBloodFired = false;
     this.crystalFreezeSeqActive = false;
@@ -10492,6 +10510,20 @@ export class OdmEngine {
         const pen = this.getTitanMovePenalty();
         const isFemale = this.titanType === 'female';
         const isArmored = this.titanType === 'armored';
+        if (this.titanWasCrawling && !pen.crawling) {
+          this.titanStandUpTimer = 1.25;
+        } else if (pen.crawling) {
+          this.titanStandUpTimer = 0;
+        }
+        this.titanWasCrawling = pen.crawling;
+        if (this.titanStandUpTimer > 0) {
+          this.titanStandUpTimer = Math.max(0, this.titanStandUpTimer - dt);
+        }
+        const risingFromCrawl = this.titanStandUpTimer > 0;
+        const standUpScale = risingFromCrawl
+          ? THREE.MathUtils.lerp(0.15, 1.0, 1 - this.titanStandUpTimer / 1.25)
+          : 1.0;
+        const effSprint = sprinting && !risingFromCrawl;
         const specialLocked =
           this.titanAttackAction === 'highKick' ||
           this.titanAttackAction === 'legCaught' ||
@@ -10505,25 +10537,77 @@ export class OdmEngine {
         if (this.titanTripTimer > 0 || specialLocked) {
           runSpeed = 0;
         } else if (pen.crawling) {
-          if (pen.crawlArms >= 2) runSpeed = sprinting ? (isFemale ? 21.5 : 19.0) : (isFemale ? 14.0 : 12.0);
-          else if (pen.crawlArms === 1) runSpeed = isFemale ? 7.5 : 6.5;
-          else runSpeed = 0;
+          if (!pen.canCrawl || pen.crawlMode === 'immobile') {
+            runSpeed = 0;
+          } else if (pen.crawlMode === 'inchworm') {
+            // Lost BOTH entire upper arms, still has legs -> face-down inchworm belly-drop / leg-push pulse!
+            const pulse = 0.48 + 0.52 * Math.max(0, Math.cos(this.elapsed * 3.0));
+            const inchBase = isFemale ? 6.0 : isArmored ? 4.8 : 5.4;
+            runSpeed = inchBase * pulse;
+          } else if (pen.crawlMode === 'stumpWalk') {
+            // Lost BOTH lower arms (upper arms remain) -> back drops lower, shuffles on upper-arm stumps
+            const stageMult =
+              pen.crawlHeightStage === 'knees' ? 1.0 : pen.crawlHeightStage === 'belly' ? 0.78 : 0.62;
+            const stumpBase = isFemale ? 6.6 : isArmored ? 5.2 : 5.8;
+            runSpeed = stumpBase * stageMult;
+          } else if (pen.crawlMode === 'oneArm') {
+            // Lost 1 lower arm OR 1 upper arm -> drags using the single remaining full arm only!
+            const stageMult =
+              pen.crawlHeightStage === 'knees' ? 1.0 : pen.crawlHeightStage === 'belly' ? 0.78 : 0.62;
+            const stumpCount =
+              (pen.crawlArmStateL === 'stump' ? 1 : 0) + (pen.crawlArmStateR === 'stump' ? 1 : 0);
+            const oneArmBase =
+              stumpCount >= 1
+                ? isFemale ? 8.2 : isArmored ? 6.6 : 7.3
+                : isFemale ? 5.4 : isArmored ? 4.4 : 4.9;
+            runSpeed = oneArmBase * stageMult;
+          } else {
+            const stageMult =
+              pen.crawlHeightStage === 'knees' ? 1.0 : pen.crawlHeightStage === 'belly' ? 0.78 : 0.62;
+            const baseCrawl = effSprint
+              ? isFemale
+                ? 20.5
+                : isArmored
+                  ? 15.5
+                  : 18.0
+              : isFemale
+                ? 13.5
+                : isArmored
+                  ? 10.5
+                  : 11.8;
+            runSpeed = baseCrawl * stageMult;
+          }
         } else if (pen.missingLeg) {
           // Lower/upper leg lost: cannot sprint or kick, slow limping walk only
-          runSpeed = isFemale ? 15.0 : isArmored ? 11.0 : 13.0;
+          runSpeed = (isFemale ? 15.0 : isArmored ? 11.0 : 13.0) * standUpScale;
+        } else if (pen.bothFeetLost) {
+          // Both feet severed: painfully difficult slow wobbling walk, no sprinting!
+          const baseSpd = isFemale ? 13.5 : isArmored ? 9.5 : 11.5;
+          runSpeed = baseSpd * 0.85 * standUpScale;
         } else if (pen.footOnlyInjured) {
-          // Only foot lost: can still sprint/run when rear armor broken, slower heavy walk otherwise
-          runSpeed = sprinting && (!isArmored || this.armoredLegArmorBroken)
-            ? (isFemale ? 34.0 : isArmored ? 22.0 : 28.0)
-            : (isFemale ? 18.5 : isArmored ? 12.5 : 16.5);
+          // Only one foot lost: slower limping walk (can still sprint if rear armor broken)
+          const baseSpd =
+            effSprint && (!isArmored || this.armoredLegArmorBroken)
+              ? isFemale
+                ? 30.0
+                : isArmored
+                  ? 20.0
+                  : 25.0
+              : isFemale
+                ? 16.5
+                : isArmored
+                  ? 11.5
+                  : 14.5;
+          runSpeed = baseSpd * standUpScale;
         } else if (isArmored) {
           // Armored Titan strictly walks heavy & slow until rear lower-leg armor is broken via T!
-          runSpeed = sprinting && this.armoredLegArmorBroken ? 32.0 : 14.0;
+          runSpeed = (effSprint && this.armoredLegArmorBroken ? 32.0 : 14.0) * standUpScale;
         } else {
           // Female Titan is faster and more agile than Attack Titan
-          runSpeed = isFemale ? (sprinting ? 52.0 : 26.5) : (sprinting ? 44.0 : 22.0);
+          const baseSpd = isFemale ? (effSprint ? 52.0 : 26.5) : effSprint ? 44.0 : 22.0;
+          runSpeed = baseSpd * standUpScale;
           // Both arms severed: sustained sprinting causes Titan to lose balance & trip forward!
-          if (pen.armless && sprinting && _v1.lengthSq() > 0.1) {
+          if (pen.armless && effSprint && _v1.lengthSq() > 0.1) {
             this.titanTripBuild += dt;
             if (this.titanTripBuild >= 1.35) {
               this.titanTripBuild = 0;
@@ -13658,22 +13742,24 @@ export class OdmEngine {
           this.emitArmoredMouthCornerSmoke(dt);
         }
       }
-      // Female Titan jaw/cheek tearing during eating (eatL/eatR) & smooth skin regeneration afterward
+      // Female Titan jaw/cheek tearing during eating (eatL/eatR) & smooth visible regeneration afterward
       const isFemaleEating =
         this.titanType === 'female' &&
         (this.titanAttackAction === 'eatL' || this.titanAttackAction === 'eatR') &&
-        atkProg >= 0.12;
+        atkProg >= 0.08;
       if (isFemaleEating) {
-        this.femaleJawTear = Math.min(1, this.femaleJawTear + dt * 3.1);
-        if (!this.femaleJawTearBloodFired && atkProg >= 0.2) {
+        this.femaleJawTear = Math.min(1, this.femaleJawTear + dt * 3.4);
+        this.femaleJawTearHoldTimer = 2.0;
+        if (!this.femaleJawTearBloodFired && atkProg >= 0.18) {
           this.femaleJawTearBloodFired = true;
+          this.audio.playNapeFleshRip();
           this.titan.root.updateMatrixWorld(true);
           this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
-          for (let k = 0; k < 10; k++) {
-            this.spawnBloodDrop(this._titanMouthPos, 4.5, 2.2);
+          for (let k = 0; k < 12; k++) {
+            this.spawnBloodDrop(this._titanMouthPos, 5.2, 2.5);
           }
-          for (let k = 0; k < 6; k++) {
-            this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 3.0, 5.0, 1.5, 6.5, 1.2, 0.55);
+          for (let k = 0; k < 8; k++) {
+            this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 3.0, 5.2, 1.5, 6.5, 1.3, 0.55);
           }
         }
       } else {
@@ -13681,16 +13767,29 @@ export class OdmEngine {
         const holdingOpenForIntenseRoar =
           this.titanType === 'female' && this.titanRoarIntense && this.titanRoarAbilityTimer > 0.25;
         if (this.titanType === 'female' && this.femaleJawTear > 0 && !holdingOpenForIntenseRoar) {
-          this.femaleJawTear = Math.max(0, this.femaleJawTear - dt * 0.34);
+          if (this.femaleJawTearHoldTimer > 0) {
+            this.femaleJawTearHoldTimer = Math.max(0, this.femaleJawTearHoldTimer - dt);
+          } else {
+            this.femaleJawTear = Math.max(0, this.femaleJawTear - dt * 0.24);
+          }
           this.femaleJawTearSteamTimer -= dt;
           if (this.femaleJawTearSteamTimer <= 0) {
-            this.femaleJawTearSteamTimer = 0.15;
+            this.femaleJawTearSteamTimer = this.femaleJawTearHoldTimer > 0 ? 0.18 : 0.12;
             this.titan.root.updateMatrixWorld(true);
             this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
-            this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 2.2, 3.4, 1.1, 4.8, 0.95, 0.42);
+            // Emit wispy healing steam directly from left & right torn cheek corners
+            const rightX = Math.cos(this.playerYaw);
+            const rightZ = -Math.sin(this.playerYaw);
+            for (const s of [-1, 1]) {
+              const px = this._titanMouthPos.x + rightX * s * 1.1;
+              const pz = this._titanMouthPos.z + rightZ * s * 1.1;
+              _v2.set(px, this._titanMouthPos.y + 0.15, pz);
+              this.spawnSprite(this.titanSteamSprites, _v2, _worldUp, 1.8, 2.9, 0.9, 4.2, 0.9, 0.45);
+            }
           }
         } else if (this.titanType !== 'female') {
           this.femaleJawTear = 0;
+          this.femaleJawTearHoldTimer = 0;
         }
       }
 
@@ -13700,6 +13799,7 @@ export class OdmEngine {
           : this.titanAttackAction === 'armoredCharge'
             ? 46.0
             : Math.hypot(this.vel.x, this.vel.z);
+      resetBodyEditsOnRig(this.titan);
       const poseRes = this.titan.updatePose({
         dt,
         time: this.elapsed,
@@ -13726,6 +13826,11 @@ export class OdmEngine {
         tripping: tripAmt,
         crawling: pen.crawling,
         crawlArms: pen.crawlArms,
+        crawlHeightStage: pen.crawlHeightStage,
+        crawlArmStateL: pen.crawlArmStateL,
+        crawlArmStateR: pen.crawlArmStateR,
+        crawlMode: pen.crawlMode,
+        canCrawl: pen.canCrawl,
         limping: pen.limping,
         limpSide: pen.limpSide,
         hideHead: inFirst,
@@ -13901,22 +14006,49 @@ export class OdmEngine {
         }
       }
 
+      // Continuous bloody drips from wrist stumps when BOTH hands are severed while moving/crawling/attacking
+      const handMovingNow = titanPoseSpeed > 1.2 || this.titanAttackAction !== 'none';
+      if (pen.bothHandsLost && handMovingNow) {
+        this.titanHandBloodTimer -= dt;
+        if (this.titanHandBloodTimer <= 0) {
+          this.titanHandBloodTimer = 0.22;
+          this.titan.root.updateMatrixWorld(true);
+          if (this.titanParts.leftLowerArm.state !== 'severed') {
+            this.titan.leftHandSocket.getWorldPosition(this._steamEmitPos);
+            this.spawnBloodDrop(this._steamEmitPos, 3.8, 1.4);
+          }
+          if (this.titanParts.rightLowerArm.state !== 'severed') {
+            this.titan.rightHandSocket.getWorldPosition(this._steamEmitPos);
+            this.spawnBloodDrop(this._steamEmitPos, 3.8, 1.4);
+          }
+        }
+      }
+
       if (poseRes.footstepSide) {
         this.titan.root.updateMatrixWorld(true);
-        const fSock =
-          poseRes.footstepSide === 'left' ? this.titan.leftFootSocket : this.titan.rightFootSocket;
+        const isLeftStep = poseRes.footstepSide === 'left';
+        const fSock = isLeftStep ? this.titan.leftFootSocket : this.titan.rightFootSocket;
         fSock.getWorldPosition(this._titanFootPos);
         this._titanFootPos.y = 0.08;
         const speedNow = titanPoseSpeed;
         const isTitanSprint = speedNow > 24;
         this.spawnTitanFootprint(this._titanFootPos.x, this._titanFootPos.z, this.playerYaw);
+        const footState = isLeftStep ? this.titanParts.leftFoot.state : this.titanParts.rightFoot.state;
+        const missingThisFoot = pen.bothFeetLost || footState === 'severed' || footState === 'regenerating';
+        if (missingThisFoot) {
+          // Leave vivid bloody footprints and blood splatters when walking on severed ankles!
+          this.spawnBloodPool(this._titanFootPos.x, this._titanFootPos.z, 2.55);
+          for (let b = 0; b < 5; b++) {
+            this.spawnBloodDrop(this._titanFootPos, 4.6, 2.2 + Math.random() * 1.4);
+          }
+        }
         this.spawnShockwave(
           this._titanFootPos,
           _worldUp,
           isTitanSprint ? 2.2 : 1.8,
           isTitanSprint ? 18.0 : 13.5,
           0.52,
-          '#d6c5ad'
+          missingThisFoot ? '#9f1239' : '#d6c5ad'
         );
         const dustCount = isTitanSprint ? 12 : 8;
         for (let i = 0; i < dustCount; i++) {
@@ -14001,6 +14133,11 @@ export class OdmEngine {
         insideView: inInside,
         crawling: peekPen.crawling,
         crawlArms: peekPen.crawlArms,
+        crawlHeightStage: peekPen.crawlHeightStage,
+        crawlArmStateL: peekPen.crawlArmStateL,
+        crawlArmStateR: peekPen.crawlArmStateR,
+        crawlMode: peekPen.crawlMode,
+        canCrawl: peekPen.canCrawl,
         limping: peekPen.limping,
         limpSide: peekPen.limpSide,
         rearLegArmorBroken: this.titanType === 'armored' ? this.armoredLegArmorBroken : false,
@@ -14091,6 +14228,11 @@ export class OdmEngine {
         legBuckle: this.titanLegBuckle,
         crawling: this.titanFallImpacted && fallPen.crawling,
         crawlArms: fallPen.crawlArms,
+        crawlHeightStage: fallPen.crawlHeightStage,
+        crawlArmStateL: fallPen.crawlArmStateL,
+        crawlArmStateR: fallPen.crawlArmStateR,
+        crawlMode: fallPen.crawlMode,
+        canCrawl: fallPen.canCrawl,
         rearLegArmorBroken: this.titanType === 'armored' ? this.armoredLegArmorBroken : false,
         rearLegArmorRegen: this.titanType === 'armored' ? this.armoredLegArmorRegen : 0,
         titanPartStates: tStates,

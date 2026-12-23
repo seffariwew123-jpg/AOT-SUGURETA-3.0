@@ -30,10 +30,17 @@ export interface CustomTitanPartDef {
   visible: boolean;
 }
 
+export interface BodyPartEdit {
+  pos?: [number, number, number];
+  rot?: [number, number, number]; // degrees
+  scale?: [number, number, number];
+}
+
 export interface CustomTitanDesign {
   targetType: TitanType;
   mode: 'replace' | 'overlay';
   parts: CustomTitanPartDef[];
+  bodyEdits?: Partial<Record<TitanPartKey, BodyPartEdit>>;
   updatedAt: number;
 }
 
@@ -620,5 +627,134 @@ export function syncCustomDesignOnRig(
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     e.holder.visible = isPartChainAlive(e.part, states, exploded);
+  }
+}
+
+export function getEditableJointForPart(
+  rig: TitanRig,
+  part: TitanPartKey
+): THREE.Object3D | null {
+  const j = rig.animJoints;
+  if (!j) return rig.partSockets[part] ?? null;
+  switch (part) {
+    case 'head':
+      return j.head;
+    case 'upperTorso':
+      return j.torso;
+    case 'lowerTorso':
+      return j.body;
+    case 'leftUpperArm':
+      return j.lShoulder;
+    case 'rightUpperArm':
+      return j.rShoulder;
+    case 'leftLowerArm':
+    case 'leftHand':
+      return j.lElbow;
+    case 'rightLowerArm':
+    case 'rightHand':
+      return j.rElbow;
+    case 'leftUpperLeg':
+      return j.lHip;
+    case 'rightUpperLeg':
+      return j.rHip;
+    case 'leftLowerLeg':
+    case 'leftFoot':
+      return j.lKnee;
+    case 'rightLowerLeg':
+    case 'rightFoot':
+      return j.rKnee;
+    default:
+      return j.torso;
+  }
+}
+
+interface JointEditState {
+  baseScale: THREE.Vector3;
+  lastPos: THREE.Vector3;
+  lastRot: THREE.Vector3;
+}
+
+const _jointEditStates = new WeakMap<THREE.Object3D, JointEditState>();
+
+function getOrCreateJointState(obj: THREE.Object3D): JointEditState {
+  let st = _jointEditStates.get(obj);
+  if (!st) {
+    st = {
+      baseScale: obj.scale.clone(),
+      lastPos: new THREE.Vector3(),
+      lastRot: new THREE.Vector3(),
+    };
+    _jointEditStates.set(obj, st);
+  }
+  return st;
+}
+
+export function resetBodyEditsOnRig(
+  rig: TitanRig,
+  skipJoint?: THREE.Object3D | null
+): void {
+  const j = rig.animJoints;
+  if (!j) return;
+  const list = Object.values(j);
+  for (let i = 0; i < list.length; i++) {
+    const obj = list[i];
+    if (!obj || obj === skipJoint) continue;
+    const st = _jointEditStates.get(obj);
+    if (!st) continue;
+    obj.scale.copy(st.baseScale);
+    if (st.lastPos.lengthSq() > 0) {
+      obj.position.sub(st.lastPos);
+      st.lastPos.set(0, 0, 0);
+    }
+    if (st.lastRot.lengthSq() > 0) {
+      obj.rotation.x -= st.lastRot.x;
+      obj.rotation.y -= st.lastRot.y;
+      obj.rotation.z -= st.lastRot.z;
+      st.lastRot.set(0, 0, 0);
+    }
+  }
+}
+
+export function applyBodyEditsToRig(
+  rig: TitanRig,
+  design: CustomTitanDesign | null,
+  skipJoint?: THREE.Object3D | null
+): void {
+  resetBodyEditsOnRig(rig, skipJoint);
+  if (!design?.bodyEdits || !rig.animJoints) return;
+  const deg = THREE.MathUtils.DEG2RAD;
+  const keys = Object.keys(design.bodyEdits) as TitanPartKey[];
+  // Merge edits targeting the same underlying joint (e.g., lowerArm & hand -> elbow)
+  const applied = new Set<THREE.Object3D>();
+  for (let i = 0; i < keys.length; i++) {
+    const pk = keys[i];
+    const edit = design.bodyEdits[pk];
+    if (!edit) continue;
+    const obj = getEditableJointForPart(rig, pk);
+    if (!obj || obj === skipJoint || applied.has(obj)) continue;
+    applied.add(obj);
+    const st = getOrCreateJointState(obj);
+    if (edit.scale) {
+      obj.scale.set(
+        st.baseScale.x * Math.max(0.15, edit.scale[0]),
+        st.baseScale.y * Math.max(0.15, edit.scale[1]),
+        st.baseScale.z * Math.max(0.15, edit.scale[2])
+      );
+    }
+    if (edit.rot) {
+      const rx = edit.rot[0] * deg;
+      const ry = edit.rot[1] * deg;
+      const rz = edit.rot[2] * deg;
+      obj.rotation.x += rx;
+      obj.rotation.y += ry;
+      obj.rotation.z += rz;
+      st.lastRot.set(rx, ry, rz);
+    }
+    if (edit.pos) {
+      obj.position.x += edit.pos[0];
+      obj.position.y += edit.pos[1];
+      obj.position.z += edit.pos[2];
+      st.lastPos.set(edit.pos[0], edit.pos[1], edit.pos[2]);
+    }
   }
 }

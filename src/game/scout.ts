@@ -125,6 +125,15 @@ export interface ScoutRig {
     pilotPull?: number; // 0..1 progress during emerge / emergeLegs
     hideHead?: boolean;
   }) => void;
+  animJoints?: {
+    body: THREE.Object3D;
+    torso: THREE.Object3D;
+    head: THREE.Object3D;
+    lShoulder: THREE.Object3D;
+    rShoulder: THREE.Object3D;
+    lHip: THREE.Object3D;
+    rHip: THREE.Object3D;
+  };
   dispose: () => void;
 }
 
@@ -1950,18 +1959,19 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     marksPlane.visible = hasUpperTorso && hasHead && mo > 0.01;
     shifterMarksMat.opacity = mo;
 
-    // Apply structural dismemberment visibility
+    // Apply structural dismemberment visibility (also keep legs strictly tucked INSIDE the Titan nape during G peek & upper-body F pull!)
+    const legsInsideNape = pilotMode === 'peek' || (pilotMode === 'emerge' && pilotPull < 0.92);
     upperBody.visible = hasUpperTorso;
     headGroup.visible = hasUpperTorso && hasHead;
     leftArm.visible = hasUpperTorso && hasLeftArm;
     rightArm.visible = hasUpperTorso && hasRightArm;
-    waistBelt.visible = hasLowerTorso && !showFullBoxerBand;
-    leftLeg.visible = hasLowerTorso && hasLeftLeg;
-    rightLeg.visible = hasLowerTorso && hasRightLeg;
-    odm.visible = showGear && hasUpperTorso && hasLowerTorso;
+    waistBelt.visible = hasLowerTorso && !showFullBoxerBand && !legsInsideNape;
+    leftLeg.visible = hasLowerTorso && hasLeftLeg && !legsInsideNape;
+    rightLeg.visible = hasLowerTorso && hasRightLeg && !legsInsideNape;
+    odm.visible = showGear && hasUpperTorso && hasLowerTorso && !legsInsideNape;
     shStrapL.visible = showGear && !bothArmsTorn;
     shStrapR.visible = showGear && !bothArmsTorn;
-    bellyBelt.visible = showGear && !bothArmsTorn && !lowerTorn;
+    bellyBelt.visible = showGear && !bothArmsTorn && !lowerTorn && !legsInsideNape;
 
     // Regenerating red-flesh stumps growing gradually during 10s Shifter recovery
     const rLA = regenProgress?.leftArm ?? 0;
@@ -2669,15 +2679,15 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       tHy = pSway * 0.035;
       tHz = 0;
     } else if (pMode === 'peek') {
-      // Partial exit (G): legs remain tucked INSIDE nape flesh, body faces the back of the Titan's head!
+      // Partial exit (G): waist & legs stay strictly INSIDE nape flesh, only upper torso, arms & head lean out!
       const pBreath = Math.sin(time * 2.5);
-      targetBodyY = 0.04 + pBreath * 0.02;
-      targetBodyZ = 0;
-      targetPitch = -0.22;
-      targetUpperPitch = 0.12 + pBreath * 0.02;
+      targetBodyY = -0.18 + pBreath * 0.02;
+      targetBodyZ = -0.06;
+      targetPitch = -0.26;
+      targetUpperPitch = 0.14 + pBreath * 0.02;
       targetUpperYaw = 0;
       targetYaw = 0;
-      targetRoll = Math.sin(time * 1.6) * 0.025;
+      targetRoll = Math.sin(time * 1.6) * 0.022;
       // Hands resting forward gripping the parted flesh rim while watching ahead
       tLAx = 1.24 + pBreath * 0.03;
       tRAx = 1.24 + pBreath * 0.03;
@@ -2685,60 +2695,55 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       tRAy = -0.18;
       tLAz = -0.46;
       tRAz = 0.46;
-      // Legs stayed tucked securely inside the nape cavity
-      tLLx = 0.35;
-      tRLx = 0.32;
-      tLLz = -0.06;
-      tRLz = 0.06;
-      // Looking steadily forward at the Titan's head
-      tHx = -0.24;
+      tLLx = 0.45;
+      tRLx = 0.42;
+      tLLz = -0.05;
+      tRLz = 0.05;
+      tHx = -0.22;
       tHy = Math.sin(time * 1.1) * 0.05;
       tHz = 0;
     } else if (pMode === 'emerge') {
-      // Stage 1 of full exit: player faces Titan's head & pushes torso upward out of the nape (legs still tucked!)
-      const struggle = Math.sin(time * 11.0) * 0.05 * (1 - pPull * 0.6);
-      targetBodyY = pPull * 0.2;
-      targetBodyZ = 0;
-      targetPitch = THREE.MathUtils.lerp(-0.28, -0.12, pPull);
-      targetUpperPitch = 0.16;
+      // Stage 1 of full exit (F): pilot leans forward, grips nape rim & pulls upper body out (legs remain tucked inside!)
+      const struggle = Math.sin(time * 12.0) * 0.045 * (1 - pPull * 0.55);
+      targetBodyY = THREE.MathUtils.lerp(-0.14, 0.24, pPull);
+      targetBodyZ = THREE.MathUtils.lerp(-0.04, 0.12, pPull);
+      targetPitch = THREE.MathUtils.lerp(-0.28, -0.1, pPull);
+      targetUpperPitch = THREE.MathUtils.lerp(0.18, 0.08, pPull);
       targetUpperYaw = struggle;
       targetYaw = 0;
-      targetRoll = struggle * 0.8;
-      tLAx = THREE.MathUtils.lerp(1.42, 0.72, pPull);
-      tRAx = THREE.MathUtils.lerp(1.42, 0.72, pPull);
-      tLAy = 0.15;
-      tRAy = -0.15;
+      targetRoll = struggle * 0.7;
+      tLAx = THREE.MathUtils.lerp(1.44, 0.62, pPull);
+      tRAx = THREE.MathUtils.lerp(1.44, 0.62, pPull);
+      tLAy = 0.14;
+      tRAy = -0.14;
       tLAz = -0.52;
       tRAz = 0.52;
-      // Legs remain straight/slightly tucked down inside the nape flesh!
-      tLLx = 0.18 + struggle * 0.8;
-      tRLx = 0.14 - struggle * 0.8;
+      tLLx = 0.25 + struggle * 0.6;
+      tRLx = 0.22 - struggle * 0.6;
       tLLz = -0.05;
       tRLz = 0.05;
-      tHx = -0.28; // Eyes fixed on Titan's head!
+      tHx = -0.24;
       tHy = 0;
       tHz = 0;
     } else if (pMode === 'emergeLegs') {
-      // Stage 2 of full exit: player pulls legs cleanly OUT of the muscular chamber and readies to jump off!
+      // Stage 2 of full exit (F): pulls legs cleanly up through nape opening, crouches, & launches upward/backward!
       const tuck = Math.sin(pPull * Math.PI);
-      targetBodyY = 0.15 + tuck * 0.22;
-      targetBodyZ = 0;
-      targetPitch = THREE.MathUtils.lerp(-0.12, 0.12, pPull);
-      targetUpperPitch = THREE.MathUtils.lerp(0.14, -0.12, pPull);
+      targetBodyY = 0.18 + tuck * 0.26;
+      targetBodyZ = 0.12 + pPull * 0.14;
+      targetPitch = THREE.MathUtils.lerp(-0.12, 0.14, pPull);
+      targetUpperPitch = THREE.MathUtils.lerp(0.12, -0.14, pPull);
       targetUpperYaw = 0;
       targetYaw = 0;
       targetRoll = 0;
-      // Hands push off the nape flesh edge
-      tLAx = THREE.MathUtils.lerp(0.72, -0.35, pPull);
-      tRAx = THREE.MathUtils.lerp(0.72, -0.35, pPull);
+      tLAx = THREE.MathUtils.lerp(0.62, -0.38, pPull);
+      tRAx = THREE.MathUtils.lerp(0.62, -0.38, pPull);
       tLAz = -0.45;
       tRAz = 0.45;
-      // Legs draw sharply upward & swing clear of the flesh opening!
-      tLLx = 0.95 * tuck + 0.15 * (1 - tuck);
-      tRLx = 0.78 * tuck - 0.15 * (1 - tuck);
+      tLLx = 1.02 * tuck + 0.14 * (1 - tuck);
+      tRLx = 0.86 * tuck - 0.12 * (1 - tuck);
       tLLz = -0.1;
       tRLz = 0.1;
-      tHx = THREE.MathUtils.lerp(-0.24, 0.06, pPull); // Watches Titan's head right up until leaping free
+      tHx = THREE.MathUtils.lerp(-0.22, 0.08, pPull);
       tHy = 0;
       tHz = 0;
     }
@@ -2925,6 +2930,15 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
     chestSteamSocket,
     leftCheekMarkSocket,
     rightCheekMarkSocket,
+    animJoints: {
+      body,
+      torso: upperBody,
+      head: headGroup,
+      lShoulder: leftArm,
+      rShoulder: rightArm,
+      lHip: leftLeg,
+      rHip: rightLeg,
+    },
     updatePose,
     dispose: () => {
       geometries.forEach((g) => g.dispose());

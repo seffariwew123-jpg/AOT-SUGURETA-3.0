@@ -31,17 +31,21 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { createArmoredTitanRig } from '../game/armoredTitan';
 import {
   ACCESSORY_PRESETS,
+  BodyPartEdit,
   CUSTOM_COLOR_SWATCHES,
   CUSTOM_PART_PARENTS,
   CustomPartShape,
   CustomTitanDesign,
   CustomTitanPartDef,
+  applyBodyEditsToRig,
   clearCustomTitanDesign,
   createFullBodyReplaceTemplate,
   createPartGeometry,
   createStarterTitanDesign,
+  getEditableJointForPart,
   loadCustomTitanDesign,
   mirrorParentKey,
+  resetBodyEditsOnRig,
   saveCustomTitanDesign,
   uidPart,
 } from '../game/customTitanData';
@@ -109,6 +113,19 @@ const LAYER_OPTIONS: Array<{ id: 'bone' | 'muscle' | 'skin'; label: string }> = 
 const CUSTOM_MARKER = '__studioCustomMesh';
 
 function cloneDesign(d: CustomTitanDesign): CustomTitanDesign {
+  let bodyEditsCopy: Partial<Record<TitanPartKey, BodyPartEdit>> | undefined;
+  if (d.bodyEdits) {
+    bodyEditsCopy = {};
+    for (const k of Object.keys(d.bodyEdits) as TitanPartKey[]) {
+      const e = d.bodyEdits[k];
+      if (!e) continue;
+      bodyEditsCopy[k] = {
+        pos: e.pos ? ([...e.pos] as [number, number, number]) : undefined,
+        rot: e.rot ? ([...e.rot] as [number, number, number]) : undefined,
+        scale: e.scale ? ([...e.scale] as [number, number, number]) : undefined,
+      };
+    }
+  }
   return {
     ...d,
     parts: d.parts.map((p) => ({
@@ -117,6 +134,7 @@ function cloneDesign(d: CustomTitanDesign): CustomTitanDesign {
       rot: [...p.rot] as [number, number, number],
       scale: [...p.scale] as [number, number, number],
     })),
+    bodyEdits: bodyEditsCopy,
   };
 }
 
@@ -161,10 +179,7 @@ export function TitanBuilderStudio({
     const saved = loadCustomTitanDesign(initialTitanType);
     return saved?.parts[0]?.id ?? null;
   });
-  const [inspectorTab, setInspectorTab] = useState<'presets' | 'shape' | 'material' | 'parts'>(() => {
-    const saved = loadCustomTitanDesign(initialTitanType);
-    return saved && saved.parts.length > 0 ? 'shape' : 'presets';
-  });
+  const [inspectorTab, setInspectorTab] = useState<'presets' | 'shape' | 'material' | 'parts'>('shape');
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
   const [gizmoSpace, setGizmoSpace] = useState<'local' | 'world'>('local');
   const [poseMode, setPoseMode] = useState<StudioPose>('idle');
@@ -173,6 +188,7 @@ export function TitanBuilderStudio({
   const [showRefHuman, setShowRefHuman] = useState(true);
   const [uniformScale, setUniformScale] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [activeParentPart, setActiveParentPart] = useState<TitanPartKey>('upperTorso');
   const [contextLost, setContextLost] = useState(false);
   const [meshBuildTick, setMeshBuildTick] = useState(0);
 
@@ -199,8 +215,18 @@ export function TitanBuilderStudio({
   const poseRef = useRef<StudioPose>(poseMode);
   const designRef = useRef<CustomTitanDesign>(design);
   const selectedIdRef = useRef<string | null>(selectedId);
+  const activeParentPartRef = useRef<TitanPartKey>(activeParentPart);
   const refTitanVisRef = useRef<RefTitanVis>(refTitanVis);
   const dragPrevDesignRef = useRef<CustomTitanDesign | null>(null);
+  const bodyDragStartRef = useRef<{
+    part: TitanPartKey;
+    startPos: THREE.Vector3;
+    startRot: THREE.Euler;
+    startScale: THREE.Vector3;
+    baseEditPos: [number, number, number];
+    baseEditRot: [number, number, number];
+    baseEditScale: [number, number, number];
+  } | null>(null);
   const isGizmoDraggingRef = useRef(false);
   const camAnimRef = useRef<{
     pos: THREE.Vector3;
@@ -221,6 +247,9 @@ export function TitanBuilderStudio({
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
+  useEffect(() => {
+    activeParentPartRef.current = activeParentPart;
+  }, [activeParentPart]);
   useEffect(() => {
     refTitanVisRef.current = refTitanVis;
   }, [refTitanVis]);
@@ -349,7 +378,7 @@ export function TitanBuilderStudio({
 
   const addShape = useCallback(
     (shape: CustomPartShape) => {
-      const parent: TitanPartKey = selectedPart?.parent ?? 'upperTorso';
+      const parent: TitanPartKey = selectedPart?.parent ?? activeParentPart;
       const defaultColor =
         activeType === 'armored' ? '#cec096' : activeType === 'female' ? '#8bd7f8' : '#272c35';
       const isCentered = parent === 'head' || parent === 'upperTorso' || parent === 'lowerTorso';
@@ -373,7 +402,7 @@ export function TitanBuilderStudio({
       setInspectorTab('shape');
       setGizmoMode('translate');
     },
-    [activeType, design.parts.length, mutateDesign, selectedPart?.parent]
+    [activeParentPart, activeType, design.parts.length, mutateDesign, selectedPart?.parent]
   );
 
   const addPreset = useCallback(
@@ -657,9 +686,25 @@ export function TitanBuilderStudio({
       orbit.enabled = !dragging;
       if (dragging) {
         dragPrevDesignRef.current = cloneDesign(designRef.current);
+        if (!selectedIdRef.current && tc.object) {
+          const part = activeParentPartRef.current;
+          const prevEdit = designRef.current.bodyEdits?.[part];
+          bodyDragStartRef.current = {
+            part,
+            startPos: tc.object.position.clone(),
+            startRot: tc.object.rotation.clone(),
+            startScale: tc.object.scale.clone(),
+            baseEditPos: prevEdit?.pos ? [...prevEdit.pos] as [number, number, number] : [0, 0, 0],
+            baseEditRot: prevEdit?.rot ? [...prevEdit.rot] as [number, number, number] : [0, 0, 0],
+            baseEditScale: prevEdit?.scale ? [...prevEdit.scale] as [number, number, number] : [1, 1, 1],
+          };
+        } else {
+          bodyDragStartRef.current = null;
+        }
       } else {
         const id = selectedIdRef.current;
         const entry = id ? builtPartsRef.current.get(id) : null;
+        const prevSnap = dragPrevDesignRef.current;
         if (entry) {
           const deg = THREE.MathUtils.RAD2DEG;
           const pos: [number, number, number] = [
@@ -677,7 +722,6 @@ export function TitanBuilderStudio({
             Math.max(0.08, round2(entry.primary.scale.y)),
             Math.max(0.08, round2(entry.primary.scale.z)),
           ];
-          const prevSnap = dragPrevDesignRef.current;
           if (prevSnap) {
             setHistory((h) => [...h.slice(-29), prevSnap]);
             setFuture([]);
@@ -686,7 +730,37 @@ export function TitanBuilderStudio({
             ...d,
             parts: d.parts.map((p) => (p.id === id ? { ...p, pos, rot, scale } : p)),
           }));
+        } else if (bodyDragStartRef.current && tc.object) {
+          const bs = bodyDragStartRef.current;
+          const deg = THREE.MathUtils.RAD2DEG;
+          const nextPos: [number, number, number] = [
+            round2(bs.baseEditPos[0] + (tc.object.position.x - bs.startPos.x)),
+            round2(bs.baseEditPos[1] + (tc.object.position.y - bs.startPos.y)),
+            round2(bs.baseEditPos[2] + (tc.object.position.z - bs.startPos.z)),
+          ];
+          const nextRot: [number, number, number] = [
+            round1(bs.baseEditRot[0] + (tc.object.rotation.x - bs.startRot.x) * deg),
+            round1(bs.baseEditRot[1] + (tc.object.rotation.y - bs.startRot.y) * deg),
+            round1(bs.baseEditRot[2] + (tc.object.rotation.z - bs.startRot.z) * deg),
+          ];
+          const nextScale: [number, number, number] = [
+            THREE.MathUtils.clamp(round2(bs.baseEditScale[0] * (tc.object.scale.x / Math.max(0.001, bs.startScale.x))), 0.2, 3.0),
+            THREE.MathUtils.clamp(round2(bs.baseEditScale[1] * (tc.object.scale.y / Math.max(0.001, bs.startScale.y))), 0.2, 3.0),
+            THREE.MathUtils.clamp(round2(bs.baseEditScale[2] * (tc.object.scale.z / Math.max(0.001, bs.startScale.z))), 0.2, 3.0),
+          ];
+          if (prevSnap) {
+            setHistory((h) => [...h.slice(-29), prevSnap]);
+            setFuture([]);
+          }
+          setDesign((d) => ({
+            ...d,
+            bodyEdits: {
+              ...(d.bodyEdits ?? {}),
+              [bs.part]: { pos: nextPos, rot: nextRot, scale: nextScale },
+            },
+          }));
         }
+        bodyDragStartRef.current = null;
         dragPrevDesignRef.current = null;
       }
     });
@@ -701,6 +775,12 @@ export function TitanBuilderStudio({
           Math.max(0.08, entry.primary.scale.z)
         );
         syncMirrorFromPrimary(entry);
+      } else if (bodyDragStartRef.current && tc.object) {
+        tc.object.scale.set(
+          Math.max(0.18, tc.object.scale.x),
+          Math.max(0.18, tc.object.scale.y),
+          Math.max(0.18, tc.object.scale.z)
+        );
       }
     });
 
@@ -796,6 +876,35 @@ export function TitanBuilderStudio({
         if (id) {
           setSelectedId(id);
           setInspectorTab('shape');
+          return;
+        }
+      }
+      // Fallback: direct click on the reference Titan's body parts selects the closest anatomical part!
+      const rig = rigRef.current;
+      if (rig && refTitanVisRef.current !== 'hidden') {
+        const rigHits = raycaster.intersectObject(rig.root, true);
+        if (rigHits.length > 0) {
+          const hitPt = rigHits[0].point;
+          const sockPos = new THREE.Vector3();
+          let bestKey: TitanPartKey = 'upperTorso';
+          let bestDist = Infinity;
+          for (let i = 0; i < CUSTOM_PART_PARENTS.length; i++) {
+            const pKey = CUSTOM_PART_PARENTS[i].key;
+            const sock = rig.partSockets[pKey];
+            if (!sock) continue;
+            sock.getWorldPosition(sockPos);
+            const d = sockPos.distanceTo(hitPt);
+            if (d < bestDist) {
+              bestDist = d;
+              bestKey = pKey;
+            }
+          }
+          setActiveParentPart(bestKey);
+          setSelectedId(null);
+          setInspectorTab('shape');
+          const lbl = CUSTOM_PART_PARENTS.find((p) => p.key === bestKey)?.label ?? bestKey;
+          setStatusMsg(`تم تحديد جزء العملاق: ${lbl}`);
+          window.setTimeout(() => setStatusMsg((prev) => (prev === `تم تحديد جزء العملاق: ${lbl}` ? null : prev)), 1800);
         }
       }
     };
@@ -835,21 +944,27 @@ export function TitanBuilderStudio({
       const rig = rigRef.current;
       if (rig) {
         const pose = poseRef.current;
-        rig.updatePose({
-          dt,
-          time: simT,
-          speed: pose === 'walk' ? 14 : pose === 'crawl' ? 8 : 0,
-          grounded: true,
-          verticalVel: 0,
-          formationProgress: 1,
-          roarAmount: pose === 'roar' ? 0.55 + Math.sin(simT * 2.2) * 0.35 : 0,
-          kneelAmount: 0,
-          napeCutAmount: 0,
-          decomposeProgress: 0,
-          boneDecayProgress: 0,
-          crawling: pose === 'crawl',
-          crawlArms: 2,
-        });
+        const draggedRealJoint =
+          isGizmoDraggingRef.current && !selectedIdRef.current ? tcRef.current?.object ?? null : null;
+        resetBodyEditsOnRig(rig, draggedRealJoint);
+        if (!draggedRealJoint) {
+          rig.updatePose({
+            dt,
+            time: simT,
+            speed: pose === 'walk' ? 14 : pose === 'crawl' ? 8 : 0,
+            grounded: true,
+            verticalVel: 0,
+            formationProgress: 1,
+            roarAmount: pose === 'roar' ? 0.55 + Math.sin(simT * 2.2) * 0.35 : 0,
+            kneelAmount: 0,
+            napeCutAmount: 0,
+            decomposeProgress: 0,
+            boneDecayProgress: 0,
+            crawling: pose === 'crawl',
+            crawlArms: 2,
+          });
+        }
+        applyBodyEditsToRig(rig, designRef.current, draggedRealJoint);
         applyBaseRigVisibility(rig, refTitanVisRef.current);
       }
 
@@ -1096,10 +1211,89 @@ export function TitanBuilderStudio({
     const tc = tcRef.current;
     const selEntry = selectedId ? builtPartsRef.current.get(selectedId) : null;
     if (tc && !isGizmoDraggingRef.current) {
-      if (selEntry) tc.attach(selEntry.primary);
-      else tc.detach();
+      if (selEntry) {
+        tc.attach(selEntry.primary);
+      } else if (rigRef.current && refTitanVis !== 'hidden') {
+        const joint = getEditableJointForPart(rigRef.current, activeParentPart);
+        if (joint) tc.attach(joint);
+        else tc.detach();
+      } else {
+        tc.detach();
+      }
     }
-  }, [design, selectedId]);
+  }, [activeParentPart, design, meshBuildTick, refTitanVis, selectedId]);
+
+  const activeBodyEdit = design.bodyEdits?.[activeParentPart] ?? {};
+  const bodyPos: [number, number, number] = activeBodyEdit.pos ?? [0, 0, 0];
+  const bodyScale: [number, number, number] = activeBodyEdit.scale ?? [1, 1, 1];
+  const bodyRot: [number, number, number] = activeBodyEdit.rot ?? [0, 0, 0];
+
+  const updateBodyEditAxis = (
+    field: 'pos' | 'scale' | 'rot',
+    idx: 0 | 1 | 2,
+    val: number
+  ) => {
+    mutateDesign((d) => {
+      const prev = d.bodyEdits?.[activeParentPart] ?? {};
+      const basePos: [number, number, number] = prev.pos ? [...prev.pos] as [number, number, number] : [0, 0, 0];
+      const baseScale: [number, number, number] = prev.scale ? [...prev.scale] as [number, number, number] : [1, 1, 1];
+      const baseRot: [number, number, number] = prev.rot ? [...prev.rot] as [number, number, number] : [0, 0, 0];
+      if (field === 'pos') basePos[idx] = val;
+      if (field === 'rot') baseRot[idx] = val;
+      if (field === 'scale') {
+        if (uniformScale) {
+          const ratio = val / Math.max(0.2, baseScale[idx]);
+          baseScale[0] = THREE.MathUtils.clamp(round2(baseScale[0] * ratio), 0.2, 3.0);
+          baseScale[1] = THREE.MathUtils.clamp(round2(baseScale[1] * ratio), 0.2, 3.0);
+          baseScale[2] = THREE.MathUtils.clamp(round2(baseScale[2] * ratio), 0.2, 3.0);
+        } else {
+          baseScale[idx] = THREE.MathUtils.clamp(val, 0.2, 3.0);
+        }
+      }
+      return {
+        ...d,
+        bodyEdits: {
+          ...(d.bodyEdits ?? {}),
+          [activeParentPart]: { pos: basePos, scale: baseScale, rot: baseRot },
+        },
+      };
+    }, false);
+  };
+
+  const mirrorBodyEditToOpposite = () => {
+    const opp = mirrorParentKey(activeParentPart);
+    if (opp === activeParentPart) return;
+    mutateDesign((d) => {
+      const src = d.bodyEdits?.[activeParentPart];
+      if (!src) return d;
+      return {
+        ...d,
+        bodyEdits: {
+          ...(d.bodyEdits ?? {}),
+          [opp]: {
+            pos: src.pos ? [-src.pos[0], src.pos[1], src.pos[2]] : undefined,
+            rot: src.rot ? [src.rot[0], -src.rot[1], -src.rot[2]] : undefined,
+            scale: src.scale ? [...src.scale] as [number, number, number] : undefined,
+          },
+        },
+      };
+    }, true);
+    flashMsg('تم نسخ التعديل إلى الجهة المقابلة');
+  };
+
+  const resetCurrentBodyPart = () => {
+    mutateDesign((d) => {
+      const next = { ...(d.bodyEdits ?? {}) };
+      delete next[activeParentPart];
+      return { ...d, bodyEdits: next };
+    }, true);
+    flashMsg('تم تصفير هذا الجزء');
+  };
+
+  const resetAllBodyEdits = () => {
+    mutateDesign((d) => ({ ...d, bodyEdits: {} }), true);
+    flashMsg('تم تصفير جميع تعديلات الجسم');
+  };
 
   const updateVectorAxis = (
     field: 'pos' | 'scale' | 'rot',
@@ -1674,8 +1868,143 @@ export function TitanBuilderStudio({
                   </div>
                 </div>
               ) : (
-                <div className="py-10 text-center text-xs text-slate-400">
-                  انقر على قطعة في المشهد لتعديلها أو أضف قطعة من «جاهز».
+                <div className="space-y-3.5">
+                  <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 p-2.5">
+                    <div className="text-[11px] font-bold text-amber-200">
+                      تعديل جسم العملاق الحقيقي مباشرة
+                    </div>
+                    <div className="mt-0.5 text-[10px] leading-relaxed text-amber-100/75">
+                      انقر على أي جزء في العملاق (الرأس، الصدر، الذراع، الفخذ، الساق...) واسحب الأسهم ثلاثية الأبعاد أو استخدم الشرائط أدناه.
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-slate-400">الجزء المحدد</label>
+                    <select
+                      value={activeParentPart}
+                      onChange={(e) => setActiveParentPart(e.target.value as TitanPartKey)}
+                      className="w-full rounded-lg border border-white/10 bg-[#0d121a] px-2.5 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    >
+                      {CUSTOM_PART_PARENTS.map((item) => (
+                        <option key={item.key} value={item.key}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-300">حجم الجزء (Scale)</span>
+                      <button
+                        onClick={() => setUniformScale((u) => !u)}
+                        className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          uniformScale ? 'bg-amber-500/25 text-amber-200' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {uniformScale ? 'موحد' : 'حر'}
+                      </button>
+                    </div>
+                    {(['W', 'H', 'D'] as const).map((axis, idx) => (
+                      <div key={axis} className="flex items-center gap-2">
+                        <span className="w-4 text-[11px] font-bold text-slate-400">{axis}</span>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={2.8}
+                          step={0.02}
+                          value={bodyScale[idx]}
+                          onChange={(e) => updateBodyEditAxis('scale', idx as 0 | 1 | 2, Number(e.target.value))}
+                          className="h-1 flex-1 cursor-pointer accent-amber-500"
+                        />
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0.2}
+                          max={3}
+                          value={round2(bodyScale[idx])}
+                          onChange={(e) =>
+                            updateBodyEditAxis('scale', idx as 0 | 1 | 2, Math.max(0.2, Number(e.target.value) || 1))
+                          }
+                          className="w-12 rounded border border-white/10 bg-[#0d121a] px-1 py-0.5 text-left font-mono text-[10px] tabular-nums text-slate-200 focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-300">إزاحة الموقع</div>
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <div key={axis} className="flex items-center gap-2">
+                        <span className="w-4 text-[11px] font-bold text-slate-400">{axis}</span>
+                        <input
+                          type="range"
+                          min={-4.5}
+                          max={4.5}
+                          step={0.05}
+                          value={bodyPos[idx]}
+                          onChange={(e) => updateBodyEditAxis('pos', idx as 0 | 1 | 2, Number(e.target.value))}
+                          className="h-1 flex-1 cursor-pointer accent-amber-500"
+                        />
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={round2(bodyPos[idx])}
+                          onChange={(e) => updateBodyEditAxis('pos', idx as 0 | 1 | 2, Number(e.target.value) || 0)}
+                          className="w-12 rounded border border-white/10 bg-[#0d121a] px-1 py-0.5 text-left font-mono text-[10px] tabular-nums text-slate-200 focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-300">زاوية الدوران (°)</div>
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <div key={axis} className="flex items-center gap-2">
+                        <span className="w-4 text-[11px] font-bold text-slate-400">{axis}</span>
+                        <input
+                          type="range"
+                          min={-120}
+                          max={120}
+                          step={1}
+                          value={bodyRot[idx]}
+                          onChange={(e) => updateBodyEditAxis('rot', idx as 0 | 1 | 2, Number(e.target.value))}
+                          className="h-1 flex-1 cursor-pointer accent-amber-500"
+                        />
+                        <input
+                          type="number"
+                          step={5}
+                          value={Math.round(bodyRot[idx])}
+                          onChange={(e) => updateBodyEditAxis('rot', idx as 0 | 1 | 2, Number(e.target.value) || 0)}
+                          className="w-12 rounded border border-white/10 bg-[#0d121a] px-1 py-0.5 text-left font-mono text-[10px] tabular-nums text-slate-200 focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col gap-1.5 pt-2 border-t border-white/10">
+                    {mirrorParentKey(activeParentPart) !== activeParentPart && (
+                      <button
+                        onClick={mirrorBodyEditToOpposite}
+                        className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                      >
+                        <FlipHorizontal2 className="h-3.5 w-3.5" />
+                        <span>نسخ التعديل للجهة المقابلة</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={resetCurrentBodyPart}
+                      className="cursor-pointer rounded-lg border border-white/10 bg-white/5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-white/12 hover:text-white"
+                    >
+                      تصفير هذا الجزء
+                    </button>
+                    <button
+                      onClick={resetAllBodyEdits}
+                      className="cursor-pointer rounded-lg py-1 text-[10px] font-semibold text-slate-400 hover:text-rose-200"
+                    >
+                      تصفير كل تعديلات الجسم
+                    </button>
+                  </div>
                 </div>
               ))}
 

@@ -1554,71 +1554,243 @@ export class OdmAudio {
     );
   }
 
-  /** Piercing, monstrous Female Titan shriek layered with crackling bio-electric lightning arcs */
+  /** Iconic monstrous Female Titan scream — powerful organic female belt with throat grit, warm chest depth, & echoing open-air tail */
   playFemaleTitanRoar(dur = 2.45, intense = false) {
+    if (!this.enabled || !this.ctx || !this.whiteBuf || !this.pinkBuf || !this.brownBuf) return;
+    const t = this.ctx.currentTime;
     const d = intense ? dur * 1.24 : dur;
-    const mul = intense ? 1.18 : 1.0;
-    // Primary razor-sharp upper harmonic scream (glottal vocal cords pushed to breaking point)
-    this.playOrganicFormantRoar(
-      d,
-      2.65 * mul,
-      4.45 * mul,
-      2.15,
-      [
-        { f0: 480 * mul, fp: 1420 * mul, fe: 490, q: 2.3, g: 0.34 },
-        { f0: 1050 * mul, fp: 2480 * mul, fe: 880, q: 2.9, g: 0.32 },
-        { f0: 1920 * mul, fp: 3850 * mul, fe: 1320, q: 3.4, g: intense ? 0.28 : 0.19 },
-        { f0: 2950 * mul, fp: 5100 * mul, fe: 1900, q: 3.8, g: intense ? 0.16 : 0.1 },
-      ],
-      [980 * mul, 2850 * mul, 680],
-      intense ? 0.42 : 0.34,
-      0.34,
-      0.56
-    );
-    // Secondary deeper chest-rasp layer so the shriek feels gigantic and terrifying, NOT thin
-    this.playOrganicFormantRoar(
-      d * 0.94,
-      1.18 * mul,
-      1.92 * mul,
-      0.92,
-      [
-        { f0: 260, fp: 680 * mul, fe: 230, q: 1.9, g: 0.26 },
-        { f0: 620, fp: 1480 * mul, fe: 490, q: 2.5, g: 0.18 },
-      ],
-      [480, 1180, 290],
-      0.2,
-      0.28,
-      0.48
-    );
+    const peakT = t + Math.min(0.24, d * 0.13);
+    const holdEnd = Math.max(t + 0.35, t + d * 0.64);
+    const atk = Math.min(0.14, d * 0.08);
+
+    // Gentle organic vocal saturation (adds strained scream harmonics without harsh buzz!)
+    const makeVocalShaper = (drive: number) => {
+      const ws = this.ctx!.createWaveShaper();
+      const curve = new Float32Array(256);
+      for (let i = 0; i < 256; i++) {
+        const x = (i / 127.5) - 1;
+        curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+      }
+      ws.curve = curve;
+      return ws;
+    };
+
+    // Organic strained female vocal pitch contour (rougher, fiercer monstrous female belt!)
+    const f0Start = intense ? 305 : 258;
+    const f0Peak = intense ? 535 : 422;
+    const f0Hold = intense ? 488 : 388;
+    const f0End = intense ? 268 : 224;
+
+    // Vibrato LFO for passionate screaming wobble
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(intense ? 7.6 : 6.4, t);
+    lfo.frequency.linearRampToValueAtTime(intense ? 9.2 : 7.2, t + d);
+    const lfoGain = this.ctx.createGain();
+    lfoGain.gain.setValueAtTime(8, t);
+    lfoGain.gain.linearRampToValueAtTime(intense ? 22 : 14, holdEnd);
+    lfo.connect(lfoGain);
+
+    // Glottal core: rich sawtooth (cut gently with LP) + warm detuned triangle (human chest tone)
+    const coreSaw = this.ctx.createOscillator();
+    coreSaw.type = 'sawtooth';
+    coreSaw.frequency.setValueAtTime(f0Start, t);
+    coreSaw.frequency.exponentialRampToValueAtTime(f0Peak, peakT);
+    coreSaw.frequency.linearRampToValueAtTime(f0Hold, holdEnd);
+    coreSaw.frequency.exponentialRampToValueAtTime(f0End, t + d);
+
+    const coreTri = this.ctx.createOscillator();
+    coreTri.type = 'triangle';
+    coreTri.detune.value = 14;
+    coreTri.frequency.setValueAtTime(f0Start * 0.994, t);
+    coreTri.frequency.exponentialRampToValueAtTime(f0Peak * 1.006, peakT);
+    coreTri.frequency.linearRampToValueAtTime(f0Hold * 0.996, holdEnd);
+    coreTri.frequency.exponentialRampToValueAtTime(f0End * 0.99, t + d);
+
+    // Soft breathy head-voice harmonic (gentle 2x undertone for female timbre, NOT piercing whistle!)
+    const headTone = this.ctx.createOscillator();
+    headTone.type = 'sine';
+    headTone.frequency.setValueAtTime(f0Start * 2.0, t);
+    headTone.frequency.exponentialRampToValueAtTime(f0Peak * 2.0, peakT);
+    headTone.frequency.linearRampToValueAtTime(f0Hold * 2.0, holdEnd);
+    headTone.frequency.exponentialRampToValueAtTime(f0End * 1.98, t + d);
+
+    lfoGain.connect(coreSaw.frequency);
+    lfoGain.connect(coreTri.frequency);
+
+    const voiceSum = this.ctx.createGain();
+    voiceSum.gain.value = 0.54;
+    const sawGain = this.ctx.createGain();
+    sawGain.gain.value = intense ? 0.62 : 0.54;
+    const triGain = this.ctx.createGain();
+    triGain.gain.value = 0.52;
+    const headGain = this.ctx.createGain();
+    headGain.gain.value = intense ? 0.14 : 0.09;
+
+    // Gentle pre-filter on sawtooth to remove synthetic metallic buzz while keeping bite
+    const sawWarm = this.ctx.createBiquadFilter();
+    sawWarm.type = 'lowpass';
+    sawWarm.frequency.setValueAtTime(intense ? 2900 : 2350, t);
+    sawWarm.Q.value = 0.75;
+
+    coreSaw.connect(sawWarm);
+    sawWarm.connect(sawGain);
+    sawGain.connect(voiceSum);
+    coreTri.connect(triGain);
+    triGain.connect(voiceSum);
+    headTone.connect(headGain);
+    headGain.connect(voiceSum);
+
+    // Monstrous throat grit / scream breakup: stronger low-frequency noise AM-modulating the voice!
+    const gritNoise = this.ctx.createBufferSource();
+    gritNoise.buffer = this.pinkBuf;
+    gritNoise.loop = true;
+    const gritLp = this.ctx.createBiquadFilter();
+    gritLp.type = 'bandpass';
+    gritLp.frequency.value = intense ? 74 : 54; // rougher guttural vocal-cord rasp!
+    gritLp.Q.value = 0.85;
+    const gritDepth = this.ctx.createGain();
+    gritDepth.gain.value = intense ? 0.76 : 0.54;
+    gritNoise.connect(gritLp);
+    gritLp.connect(gritDepth);
+
+    const vocalMod = this.ctx.createGain();
+    vocalMod.gain.value = 0.82;
+    gritDepth.connect(vocalMod.gain);
+    voiceSum.connect(vocalMod);
+
+    // Keep chest depth strong while trimming mud below 128Hz
+    const hpCut = this.ctx.createBiquadFilter();
+    hpCut.type = 'highpass';
+    hpCut.frequency.value = 128;
+    const shaper = makeVocalShaper(intense ? 2.75 : 2.25);
+    vocalMod.connect(hpCut);
+    hpCut.connect(shaper);
+
+    // Wide, natural open-throat FEMALE vowel formants ("AAAHH" -> "EEYYHH", smooth Q so zero whistling!)
+    const formants = [
+      { f0: intense ? 680 : 620, fp: intense ? 960 : 840, fe: 540, q: 1.65, g: 0.62 },
+      { f0: intense ? 1320 : 1220, fp: intense ? 1850 : 1620, fe: 1120, q: 1.9, g: 0.44 },
+      { f0: intense ? 2450 : 2250, fp: intense ? 3050 : 2720, fe: 1950, q: 2.2, g: intense ? 0.24 : 0.16 },
+    ];
+    const formantOut = this.ctx.createGain();
+    formantOut.gain.value = 0.78;
+    for (let i = 0; i < formants.length; i++) {
+      const fm = formants[i];
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(fm.f0, t);
+      bp.frequency.exponentialRampToValueAtTime(fm.fp, peakT);
+      bp.frequency.linearRampToValueAtTime(fm.fp * 0.94, holdEnd);
+      bp.frequency.exponentialRampToValueAtTime(fm.fe, t + d);
+      bp.Q.value = fm.q;
+
+      const fg = this.ctx.createGain();
+      fg.gain.setValueAtTime(0.001, t);
+      fg.gain.linearRampToValueAtTime(fm.g * (intense ? 1.08 : 0.94), t + atk);
+      fg.gain.linearRampToValueAtTime(fm.g * 0.86, holdEnd);
+      fg.gain.exponentialRampToValueAtTime(0.001, t + d);
+      shaper.connect(bp);
+      bp.connect(fg);
+      fg.connect(formantOut);
+    }
+
+    // Distant canyon echo tail (makes the scream feel HUGE & echoing across walls!)
+    const echoDelay = this.ctx.createDelay(1.0);
+    echoDelay.delayTime.value = 0.24;
+    const echoFb = this.ctx.createGain();
+    echoFb.gain.value = 0.34;
+    const echoLp = this.ctx.createBiquadFilter();
+    echoLp.type = 'lowpass';
+    echoLp.frequency.value = 1950;
+    const echoWet = this.ctx.createGain();
+    echoWet.gain.value = 0.32;
+    formantOut.connect(echoDelay);
+    echoDelay.connect(echoLp);
+    echoLp.connect(echoFb);
+    echoFb.connect(echoDelay);
+    echoLp.connect(echoWet);
+    this.connectWithAir(formantOut, 0.56);
+    this.connectWithAir(echoWet, 0.42);
+
+    // 2. Strained monstrous female exhale / throat air (rich mid-air rush, NOT tinny hiss!)
+    const breath = this.ctx.createBufferSource();
+    breath.buffer = this.pinkBuf;
+    breath.loop = true;
+    const bh = this.ctx.createBiquadFilter();
+    bh.type = 'bandpass';
+    bh.frequency.setValueAtTime(intense ? 1150 : 950, t);
+    bh.frequency.exponentialRampToValueAtTime(intense ? 2150 : 1750, peakT);
+    bh.frequency.exponentialRampToValueAtTime(780, t + d);
+    bh.Q.value = 0.85;
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.001, t);
+    bg.gain.linearRampToValueAtTime(intense ? 0.36 : 0.26, t + atk * 0.9);
+    bg.gain.linearRampToValueAtTime(intense ? 0.28 : 0.2, holdEnd);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + d);
+    breath.connect(bh);
+    bh.connect(bg);
+    this.connectWithAir(bg, 0.52);
+
+    // 3. Subtle 14-meter titan air-displacement depth (gives real monster weight without male bass voice!)
+    const titanAir = this.ctx.createBufferSource();
+    titanAir.buffer = this.brownBuf;
+    titanAir.loop = true;
+    const slp = this.ctx.createBiquadFilter();
+    slp.type = 'lowpass';
+    slp.frequency.value = 140;
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(intense ? 0.22 : 0.16, t + 0.18);
+    sg.gain.linearRampToValueAtTime(intense ? 0.18 : 0.12, holdEnd);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + d + 0.55);
+    titanAir.connect(slp);
+    slp.connect(sg);
+    this.connectWithAir(sg, 0.45);
+
+    lfo.start(t);
+    coreSaw.start(t);
+    coreTri.start(t);
+    headTone.start(t);
+    gritNoise.start(t);
+    breath.start(t);
+    titanAir.start(t);
+    lfo.stop(t + d + 0.08);
+    coreSaw.stop(t + d + 0.08);
+    coreTri.stop(t + d + 0.08);
+    headTone.stop(t + d + 0.08);
+    gritNoise.stop(t + d + 0.08);
+    breath.stop(t + d + 0.65);
+    titanAir.stop(t + d + 0.65);
+
     // Bio-electric lightning crackle bursts crackling around her voice & jaw
-    if (this.enabled && this.ctx && this.electricArcBuf) {
-      const t = this.ctx.currentTime;
-      const bursts = intense ? 5 : 3;
+    if (this.electricArcBuf) {
+      const bursts = intense ? 4 : 2;
       for (let i = 0; i < bursts; i++) {
-        const bt = t + 0.04 + (i / bursts) * (d * 0.72) + Math.random() * 0.08;
-        const bDur = 0.22 + Math.random() * 0.22;
+        const bt = t + 0.06 + (i / bursts) * (d * 0.7) + Math.random() * 0.08;
+        const bDur = 0.18 + Math.random() * 0.18;
         const arc = this.ctx.createBufferSource();
         arc.buffer = this.electricArcBuf;
         const startOff = Math.random() * Math.max(0.08, this.electricArcBuf.duration - bDur - 0.05);
-        arc.playbackRate.value = 0.94 + Math.random() * 0.36;
+        arc.playbackRate.value = 1.05 + Math.random() * 0.35;
         const hp = this.ctx.createBiquadFilter();
         hp.type = 'highpass';
-        hp.frequency.setValueAtTime(720 + Math.random() * 480, bt);
+        hp.frequency.setValueAtTime(1100 + Math.random() * 600, bt);
         const peak = this.ctx.createBiquadFilter();
         peak.type = 'peaking';
-        peak.frequency.setValueAtTime(3100 + Math.random() * 1900, bt);
+        peak.frequency.setValueAtTime(3400 + Math.random() * 1900, bt);
         peak.Q.value = 1.4;
-        peak.gain.value = 7.0;
+        peak.gain.value = 6.0;
         const g = this.ctx.createGain();
-        const amp = (intense ? 0.24 : 0.16) * (0.85 + Math.random() * 0.3);
+        const amp = (intense ? 0.18 : 0.11) * (0.85 + Math.random() * 0.3);
         g.gain.setValueAtTime(0.001, bt);
         g.gain.linearRampToValueAtTime(amp, bt + 0.012);
-        g.gain.setValueAtTime(amp * 0.78, bt + bDur * 0.55);
+        g.gain.setValueAtTime(amp * 0.75, bt + bDur * 0.55);
         g.gain.exponentialRampToValueAtTime(0.001, bt + bDur);
         arc.connect(hp);
         hp.connect(peak);
         peak.connect(g);
-        this.connectWithAir(g, 0.28);
+        this.connectWithAir(g, 0.25);
         arc.start(bt, startOff, bDur + 0.03);
       }
     }

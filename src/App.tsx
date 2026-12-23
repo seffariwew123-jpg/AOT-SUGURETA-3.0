@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Cross, Droplets, Eye, Hammer, Hand, Heart, Menu, Package, RotateCcw, Scissors, Shield, Shirt, SlidersHorizontal, Sword, User, UserCheck, Venus, Volume2, VolumeX, X, Zap } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, Clapperboard, Cross, Droplets, Eye, Hammer, Hand, Heart, Menu, Package, RotateCcw, Scissors, Shield, Shirt, SlidersHorizontal, Sword, User, UserCheck, Venus, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimationStudio } from './components/AnimationStudio';
 import { TitanBuilderStudio } from './components/TitanBuilderStudio';
 import { OdmEngine } from './game/engine';
 import { BodyPartKey, BodyPartsMap, CameraViewMode, DEFAULT_ODM_TUNING, GrabArrowKey, GRAPHICS_PRESET_CONFIGS, GraphicsPreset, HudSnapshot, OdmTuning, PartState, TitanPartKey, TitanPartsMap, TitanType } from './game/types';
@@ -259,6 +260,7 @@ export default function App() {
   const [systemTab, setSystemTab] = useState<'perf' | 'controls' | 'tools'>('perf');
   const [arenaPanelOpen, setArenaPanelOpen] = useState(true);
   const [studioOpen, setStudioOpen] = useState(false);
+  const [animStudioOpen, setAnimStudioOpen] = useState(false);
 
   const updateTuning = useCallback((patch: Partial<OdmTuning>) => {
     setTuning((prev) => {
@@ -2832,23 +2834,39 @@ export default function App() {
         </div>
       )}
 
-      {!studioOpen && (
-        <button
-          type="button"
-          onClick={() => {
-            if (document.pointerLockElement) {
-              document.exitPointerLock?.();
-            }
-            setStudioOpen(true);
-            engineRef.current?.setStudioPaused(true);
-          }}
-          title="مصنع العمالقة"
-          aria-label="مصنع العمالقة"
-          className="fixed bottom-4 left-4 z-30 flex cursor-pointer items-center gap-2 rounded-2xl border border-amber-400/35 bg-[rgba(12,17,26,0.92)] px-3.5 py-2.5 text-xs font-bold text-amber-200 shadow-[0_12px_32px_rgba(0,0,0,0.48)] transition-colors hover:border-amber-300/60 hover:bg-[rgba(22,29,42,0.96)] hover:text-amber-100 whitespace-nowrap shrink-0"
-        >
-          <Hammer className="h-4 w-4 text-amber-400" />
-          <span>مصنع العمالقة</span>
-        </button>
+      {!studioOpen && !animStudioOpen && (
+        <div className="fixed bottom-4 left-4 z-30 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (document.pointerLockElement) {
+                document.exitPointerLock?.();
+              }
+              setStudioOpen(true);
+              engineRef.current?.setStudioPaused(true);
+            }}
+            title="مصنع العمالقة"
+            aria-label="مصنع العمالقة"
+            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-2xl border border-amber-400/35 bg-[rgba(12,17,26,0.92)] text-amber-300 shadow-[0_12px_32px_rgba(0,0,0,0.48)] transition-colors hover:border-amber-300/60 hover:bg-[rgba(22,29,42,0.96)] hover:text-amber-100"
+          >
+            <Hammer className="h-4 w-4 text-amber-400" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (document.pointerLockElement) {
+                document.exitPointerLock?.();
+              }
+              setAnimStudioOpen(true);
+              engineRef.current?.setStudioPaused(true);
+            }}
+            title="استوديو الأنيميشن"
+            aria-label="استوديو الأنيميشن"
+            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-2xl border border-sky-400/35 bg-[rgba(12,17,26,0.92)] text-sky-300 shadow-[0_12px_32px_rgba(0,0,0,0.48)] transition-colors hover:border-sky-300/60 hover:bg-[rgba(22,29,42,0.96)] hover:text-sky-100"
+          >
+            <Clapperboard className="h-4 w-4 text-sky-400" />
+          </button>
+        </div>
       )}
 
       {studioOpen && (
@@ -2863,6 +2881,16 @@ export default function App() {
           }}
           onClearCustom={(type: TitanType) => {
             engineRef.current?.clearCustomTitanDesign(type);
+          }}
+        />
+      )}
+
+      {animStudioOpen && (
+        <AnimationStudio
+          initialTitanType={hud.titanType}
+          onClose={() => {
+            setAnimStudioOpen(false);
+            engineRef.current?.setStudioPaused(false);
           }}
         />
       )}

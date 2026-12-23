@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PartState, TitanPartKey } from './types';
+import { computeCrawlTargets, type CrawlArmState, type CrawlHeightStage, type CrawlMode } from './titanMath';
 
 export interface TitanPoseParams {
   dt: number;
@@ -19,8 +20,13 @@ export interface TitanPoseParams {
   legBuckle?: number; // 0..1 legs shatter/sink deep into ground on mid-air unshift impact
   exploded?: boolean; // catastrophic freefall slam: ONLY head + upperTorso remain!
   tripping?: number; // 0..1 falling forward & lying flat when armless sprint trips
-  crawling?: boolean; // both legs severed -> prone crawl!
-  crawlArms?: number; // 0, 1, or 2 intact arms
+  crawling?: boolean; // both legs severed -> progressive limb-loss crawl!
+  crawlArms?: number; // 0, 1, or 2 usable pulling arms
+  crawlHeightStage?: CrawlHeightStage;
+  crawlArmStateL?: CrawlArmState;
+  crawlArmStateR?: CrawlArmState;
+  crawlMode?: CrawlMode;
+  canCrawl?: boolean;
   limping?: boolean; // 1 leg or 1 foot severed -> limping/swaying hop
   limpSide?: -1 | 0 | 1; // -1 = left injured, +1 = right injured
   eyesOpenOverride?: boolean; // true during G napePeek so eyes stay open!
@@ -90,6 +96,20 @@ export interface TitanRig {
   rightHandSocket: THREE.Object3D;
   /** World-space scale height (~46.52 units = exact 30m vs 2.79-unit / 1.8m player!) */
   worldHeight: number;
+  animJoints?: {
+    body: THREE.Object3D;
+    torso: THREE.Object3D;
+    head: THREE.Object3D;
+    jaw: THREE.Object3D;
+    lShoulder: THREE.Object3D;
+    rShoulder: THREE.Object3D;
+    lElbow: THREE.Object3D;
+    rElbow: THREE.Object3D;
+    lHip: THREE.Object3D;
+    rHip: THREE.Object3D;
+    lKnee: THREE.Object3D;
+    rKnee: THREE.Object3D;
+  };
   updatePose: (params: TitanPoseParams) => { footstepSide: 'left' | 'right' | null };
   dispose: () => void;
 }
@@ -102,7 +122,24 @@ interface LayerItem {
   heightNorm: number; // 0 (feet) .. 1 (head top) for top-down decomposition!
   baseScale: THREE.Vector3;
   origMat: THREE.Material | THREE.Material[] | null;
+  baseCaptured: boolean;
+  basePos: THREE.Vector3;
+  baseRot: THREE.Euler;
+  fallSeed: number;
+  detached: boolean;
+  settled: boolean;
+  detachTime: number;
+  physPos: THREE.Vector3;
+  physQuat: THREE.Quaternion;
+  physVel: THREE.Vector3;
+  physRotVel: THREE.Vector3;
 }
+
+const _tParentQ = new THREE.Quaternion();
+const _tWPos = new THREE.Vector3();
+const _tWQuat = new THREE.Quaternion();
+const _tRotAxis = new THREE.Vector3();
+const _tDeltaQ = new THREE.Quaternion();
 
 function makeMuscleTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -802,6 +839,17 @@ export function createTitanRig(): TitanRig {
       heightNorm: THREE.MathUtils.clamp(heightNorm, 0, 1),
       baseScale: obj.scale.clone(),
       origMat: obj instanceof THREE.Mesh ? obj.material : null,
+      baseCaptured: false,
+      basePos: new THREE.Vector3(),
+      baseRot: new THREE.Euler(),
+      fallSeed: (layers.length + 1) * 1.6180339,
+      detached: false,
+      settled: false,
+      detachTime: -1,
+      physPos: new THREE.Vector3(),
+      physQuat: new THREE.Quaternion(),
+      physVel: new THREE.Vector3(),
+      physRotVel: new THREE.Vector3(),
     });
     return obj;
   };
@@ -1523,7 +1571,7 @@ export function createTitanRig(): TitanRig {
 
   // napePeekSocket = torso & head squeezed halfway out the narrow razor slit!
   const napePeekSocket = new THREE.Object3D();
-  napePeekSocket.position.set(0, 3.68, 1.66);
+  napePeekSocket.position.set(0, 3.54, 1.32);
   upperBody.add(napePeekSocket);
 
   const napeSocket = new THREE.Object3D();
@@ -2341,6 +2389,7 @@ export function createTitanRig(): TitanRig {
   let lastFootSign = 0;
   // Persistent smoothed joint rotations for fluid transitions (grab <-> combat <-> block <-> idle)
   let smBodyY = 0;
+  let smBodyZ = 0;
   let smBodyRotX = 0;
   let smBodyRotZ = 0;
   let smTorsoX = -0.08;
@@ -2359,6 +2408,7 @@ export function createTitanRig(): TitanRig {
   let smRKneeX = -0.08;
   let smHeadX = 0.06;
   let smHeadY = 0;
+  let smHeadZ = 0;
   let smJawX = -0.04;
   let smHairBackX = -0.06;
   let smPoseInitialized = false;
@@ -2399,8 +2449,45 @@ export function createTitanRig(): TitanRig {
     const states = p.titanPartStates;
     const regens = p.titanRegenProgress;
 
+    // Pre-compute cascaded bone detachment during Stage 2 skeleton collapse so NO lower bone ever floats!
+    const bonePartDetached: Partial<Record<TitanPartKey, boolean>> = {};
+    if (d2 > 0.001) {
+      for (let i = 0; i < layers.length; i++) {
+        const e = layers[i];
+        if (e.layer !== 'bone' || isPartHidden(e.part, p)) continue;
+        const seed01 = Math.sin(e.fallSeed * 3.17) * 0.5 + 0.5;
+        const natAt = (1 - e.heightNorm) * 0.28 + seed01 * 0.14;
+        if (e.detached || d2 >= natAt) {
+          bonePartDetached[e.part] = true;
+        }
+      }
+      if (bonePartDetached.upperTorso) {
+        bonePartDetached.head = true;
+        bonePartDetached.leftUpperArm = true;
+        bonePartDetached.rightUpperArm = true;
+      }
+      if (bonePartDetached.lowerTorso) {
+        bonePartDetached.leftUpperLeg = true;
+        bonePartDetached.rightUpperLeg = true;
+      }
+      if (bonePartDetached.leftUpperArm) bonePartDetached.leftLowerArm = true;
+      if (bonePartDetached.leftLowerArm) bonePartDetached.leftHand = true;
+      if (bonePartDetached.rightUpperArm) bonePartDetached.rightLowerArm = true;
+      if (bonePartDetached.rightLowerArm) bonePartDetached.rightHand = true;
+      if (bonePartDetached.leftUpperLeg) bonePartDetached.leftLowerLeg = true;
+      if (bonePartDetached.leftLowerLeg) bonePartDetached.leftFoot = true;
+      if (bonePartDetached.rightUpperLeg) bonePartDetached.rightLowerLeg = true;
+      if (bonePartDetached.rightLowerLeg) bonePartDetached.rightFoot = true;
+    }
+
+    const dtPhys = Math.min(0.05, Math.max(0.001, p.dt));
     for (let i = 0; i < layers.length; i++) {
       const item = layers[i];
+      if (!item.baseCaptured) {
+        item.baseCaptured = true;
+        item.basePos.copy(item.obj.position);
+        item.baseRot.copy(item.obj.rotation);
+      }
       const dist = item.distFromChest;
       const part = item.part;
 
@@ -2424,39 +2511,42 @@ export function createTitanRig(): TitanRig {
         s = easeOutCubic(smoothRange(f, formStart, formEnd));
       }
 
-      // Per-part 30-second regeneration: bone -> muscle -> skin regrowth!
+      // Per-part 30-second regeneration: wait until parent BONE reaches the distal tip (0.44), then sprout outward from the stump!
       const pState = states?.[part];
       let partRegenSkinDone = true;
+      let regenLen = 1;
+      let regenRad = 1;
+      let isRegenLimb = false;
       const lowerTorsoBlocked =
-        states?.lowerTorso === 'regenerating' && (regens?.lowerTorso ?? 0) < 0.35;
+        states?.lowerTorso === 'regenerating' && (regens?.lowerTorso ?? 0) < 0.44;
       const parentBlocked =
         (part === 'leftLowerArm' &&
           states?.leftUpperArm === 'regenerating' &&
-          (regens?.leftUpperArm ?? 0) < 0.35) ||
+          (regens?.leftUpperArm ?? 0) < 0.44) ||
         (part === 'leftHand' &&
-          ((states?.leftUpperArm === 'regenerating' && (regens?.leftUpperArm ?? 0) < 0.35) ||
-            (states?.leftLowerArm === 'regenerating' && (regens?.leftLowerArm ?? 0) < 0.35))) ||
+          ((states?.leftUpperArm === 'regenerating' && (regens?.leftUpperArm ?? 0) < 0.44) ||
+            (states?.leftLowerArm === 'regenerating' && (regens?.leftLowerArm ?? 0) < 0.44))) ||
         (part === 'rightLowerArm' &&
           states?.rightUpperArm === 'regenerating' &&
-          (regens?.rightUpperArm ?? 0) < 0.35) ||
+          (regens?.rightUpperArm ?? 0) < 0.44) ||
         (part === 'rightHand' &&
-          ((states?.rightUpperArm === 'regenerating' && (regens?.rightUpperArm ?? 0) < 0.35) ||
-            (states?.rightLowerArm === 'regenerating' && (regens?.rightLowerArm ?? 0) < 0.35))) ||
+          ((states?.rightUpperArm === 'regenerating' && (regens?.rightUpperArm ?? 0) < 0.44) ||
+            (states?.rightLowerArm === 'regenerating' && (regens?.rightLowerArm ?? 0) < 0.44))) ||
         ((part === 'leftUpperLeg' || part === 'rightUpperLeg') && lowerTorsoBlocked) ||
         (part === 'leftLowerLeg' &&
           (lowerTorsoBlocked ||
-            (states?.leftUpperLeg === 'regenerating' && (regens?.leftUpperLeg ?? 0) < 0.35))) ||
+            (states?.leftUpperLeg === 'regenerating' && (regens?.leftUpperLeg ?? 0) < 0.44))) ||
         (part === 'leftFoot' &&
           (lowerTorsoBlocked ||
-            (states?.leftUpperLeg === 'regenerating' && (regens?.leftUpperLeg ?? 0) < 0.35) ||
-            (states?.leftLowerLeg === 'regenerating' && (regens?.leftLowerLeg ?? 0) < 0.35))) ||
+            (states?.leftUpperLeg === 'regenerating' && (regens?.leftUpperLeg ?? 0) < 0.44) ||
+            (states?.leftLowerLeg === 'regenerating' && (regens?.leftLowerLeg ?? 0) < 0.44))) ||
         (part === 'rightLowerLeg' &&
           (lowerTorsoBlocked ||
-            (states?.rightUpperLeg === 'regenerating' && (regens?.rightUpperLeg ?? 0) < 0.35))) ||
+            (states?.rightUpperLeg === 'regenerating' && (regens?.rightUpperLeg ?? 0) < 0.44))) ||
         (part === 'rightFoot' &&
           (lowerTorsoBlocked ||
-            (states?.rightUpperLeg === 'regenerating' && (regens?.rightUpperLeg ?? 0) < 0.35) ||
-            (states?.rightLowerLeg === 'regenerating' && (regens?.rightLowerLeg ?? 0) < 0.35)));
+            (states?.rightUpperLeg === 'regenerating' && (regens?.rightUpperLeg ?? 0) < 0.44) ||
+            (states?.rightLowerLeg === 'regenerating' && (regens?.rightLowerLeg ?? 0) < 0.44)));
       if (parentBlocked) {
         item.obj.visible = false;
         continue;
@@ -2464,13 +2554,18 @@ export function createTitanRig(): TitanRig {
       if (pState === 'regenerating') {
         const rp = THREE.MathUtils.clamp(regens?.[part] ?? 0, 0, 1);
         partRegenSkinDone = rp >= 0.98;
+        isRegenLimb = true;
         if (item.layer === 'bone') {
-          s *= easeOutCubic(smoothRange(rp, 0.0, 0.38));
+          regenLen = easeOutCubic(smoothRange(rp, 0.0, 0.42));
+          regenRad = regenLen <= 0.02 ? 0 : Math.max(0.45, Math.min(1, regenLen * 1.3));
         } else if (item.layer === 'muscle') {
-          s *= easeOutCubic(smoothRange(rp, 0.26, 0.68));
+          regenLen = easeOutCubic(smoothRange(rp, 0.28, 0.72));
+          regenRad = regenLen <= 0.02 ? 0 : THREE.MathUtils.lerp(0.42, 1, regenLen);
         } else {
-          s *= easeOutCubic(smoothRange(rp, 0.56, 1.0));
+          regenLen = easeOutCubic(smoothRange(rp, 0.58, 1.0));
+          regenRad = regenLen <= 0.02 ? 0 : THREE.MathUtils.lerp(0.55, 1, regenLen);
         }
+        s *= regenLen;
       }
 
       const skinFull = d1 <= 0.001 && f >= 0.99 && partRegenSkinDone;
@@ -2480,32 +2575,154 @@ export function createTitanRig(): TitanRig {
       }
 
       if (d1 > 0) {
-        const heightLag = (1 - item.heightNorm) * 0.48;
+        const heightLag = (1 - item.heightNorm) * 0.38;
         if (item.layer === 'skin') {
-          const melt = smoothRange(d1, heightLag, heightLag + 0.34);
+          const melt = smoothRange(d1, heightLag, heightLag + 0.32);
           s *= 1 - melt;
         } else if (item.layer === 'muscle') {
-          const melt = smoothRange(d1, heightLag + 0.18, heightLag + 0.5);
+          const melt = smoothRange(d1, heightLag + 0.22, heightLag + 0.54);
           s *= 1 - melt;
         }
       }
 
-      if (d2 > 0 && item.layer === 'bone') {
-        const heightLag = (1 - item.heightNorm) * 0.45;
-        const decay = smoothRange(d2, heightLag, heightLag + 0.52);
-        s *= 1 - decay;
+      // Stage 2: bare skeleton bones detach, tumble under gravity & hit the ground like Armored Titan!
+      if (d2 > 0.001 && item.layer === 'bone') {
+        const seed01 = Math.sin(item.fallSeed * 3.17) * 0.5 + 0.5;
+        const detachAt = (1 - item.heightNorm) * 0.28 + seed01 * 0.14;
+        if (d2 >= detachAt || bonePartDetached[part]) {
+          if (!item.detached) {
+            root.updateMatrixWorld(true);
+            item.detached = true;
+            item.settled = false;
+            item.detachTime = d2;
+            item.obj.getWorldPosition(item.physPos);
+            item.obj.getWorldQuaternion(item.physQuat);
+            item.physVel.set(
+              Math.sin(item.fallSeed * 2.31) * (2.6 + seed01 * 3.6),
+              0.4 + seed01 * 2.2,
+              Math.cos(item.fallSeed * 1.97) * (2.6 + seed01 * 3.6)
+            );
+            item.physRotVel.set(
+              Math.sin(item.fallSeed * 1.7) * 3.6,
+              Math.cos(item.fallSeed * 2.9) * 3.0,
+              Math.sin(item.fallSeed * 3.4) * 3.6
+            );
+          }
+          if (!item.settled) {
+            item.physVel.y -= 38.0 * dtPhys;
+            item.physPos.addScaledVector(item.physVel, dtPhys);
+            const rLen = item.physRotVel.length();
+            if (rLen > 0.001) {
+              _tRotAxis.copy(item.physRotVel).multiplyScalar(1 / rLen);
+              _tDeltaQ.setFromAxisAngle(_tRotAxis, rLen * dtPhys);
+              item.physQuat.premultiply(_tDeltaQ).normalize();
+            }
+            const floorY = 0.72;
+            if (item.physPos.y <= floorY) {
+              item.physPos.y = floorY;
+              if (Math.abs(item.physVel.y) > 4.2) {
+                item.physVel.y *= -0.26;
+                item.physVel.x *= 0.52;
+                item.physVel.z *= 0.52;
+                item.physRotVel.multiplyScalar(0.45);
+              } else {
+                item.physVel.set(0, 0, 0);
+                item.physRotVel.set(0, 0, 0);
+                item.settled = true;
+              }
+            }
+          }
+          const par = item.obj.parent;
+          if (par) {
+            _tWPos.copy(item.physPos);
+            par.worldToLocal(_tWPos);
+            item.obj.position.copy(_tWPos);
+            par.getWorldQuaternion(_tParentQ);
+            _tWQuat.copy(_tParentQ).invert().multiply(item.physQuat);
+            item.obj.quaternion.copy(_tWQuat);
+          }
+          const dStart = item.detachTime >= 0 ? item.detachTime : detachAt;
+          const shrink = smoothRange(d2, dStart + 0.16, Math.min(1, dStart + 0.62));
+          s *= 1 - shrink;
+        }
+      } else if (item.detached) {
+        item.detached = false;
+        item.settled = false;
+        item.detachTime = -1;
+        item.obj.position.copy(item.basePos);
+        item.obj.rotation.copy(item.baseRot);
       }
 
-      if (s <= 0.015) {
+      if (s <= 0.02) {
         item.obj.visible = false;
       } else {
         item.obj.visible = true;
-        item.obj.scale.set(
-          item.baseScale.x * s,
-          item.baseScale.y * s,
-          item.baseScale.z * s
-        );
+        if (isRegenLimb && !item.detached) {
+          // Grow strictly OUTWARD from the proximal joint/stump end (NEVER floating from the middle!)
+          const isFoot = part === 'leftFoot' || part === 'rightFoot';
+          const isHand = part === 'leftHand' || part === 'rightHand';
+          const isUpperArm = part === 'leftUpperArm' || part === 'rightUpperArm';
+          const isLowerArm = part === 'leftLowerArm' || part === 'rightLowerArm';
+          const isUpperLeg = part === 'leftUpperLeg' || part === 'rightUpperLeg';
+          const isLowerLeg = part === 'leftLowerLeg' || part === 'rightLowerLeg';
+          const isLowerTorso = part === 'lowerTorso';
+          const isHead = part === 'head';
+          if (isUpperArm || isLowerArm || isUpperLeg || isLowerLeg || isHand || isLowerTorso || isHead) {
+            const anchorY = isHand ? -2.5 : isLowerTorso ? 0.56 : 0;
+            item.obj.position.set(
+              item.basePos.x,
+              anchorY + (item.basePos.y - anchorY) * regenLen,
+              item.basePos.z
+            );
+            item.obj.scale.set(
+              item.baseScale.x * regenRad,
+              item.baseScale.y * regenLen,
+              item.baseScale.z * regenRad
+            );
+          } else if (isFoot) {
+            // Foot grows outward forward (-Z) from the ankle stump (-3.14, +0.25)!
+            const anchorY = -3.14;
+            const anchorZ = 0.25;
+            item.obj.position.set(
+              item.basePos.x,
+              anchorY + (item.basePos.y - anchorY) * regenLen,
+              anchorZ + (item.basePos.z - anchorZ) * regenLen
+            );
+            item.obj.scale.set(
+              item.baseScale.x * regenRad,
+              item.baseScale.y * regenRad,
+              item.baseScale.z * regenLen
+            );
+          } else {
+            item.obj.position.copy(item.basePos);
+            item.obj.scale.set(
+              item.baseScale.x * s,
+              item.baseScale.y * s,
+              item.baseScale.z * s
+            );
+          }
+        } else {
+          if (!item.detached) {
+            item.obj.position.copy(item.basePos);
+          }
+          item.obj.scale.set(
+            item.baseScale.x * s,
+            item.baseScale.y * s,
+            item.baseScale.z * s
+          );
+        }
       }
+    }
+
+    // Dynamic bone ash darkening during final skeleton collapse
+    if (d2 > 0.01) {
+      boneMat.color.setRGB(
+        THREE.MathUtils.lerp(0.92, 0.40, d2),
+        THREE.MathUtils.lerp(0.89, 0.37, d2),
+        THREE.MathUtils.lerp(0.83, 0.33, d2)
+      );
+    } else {
+      boneMat.color.setRGB(0.92, 0.89, 0.83);
     }
 
     // Hide head cleanly when First Person Titan camera is active
@@ -2654,10 +2871,9 @@ export function createTitanRig(): TitanRig {
     const sw = Math.sin(walkPhase) * walkAmp;
 
     const standHold = Boolean(p.standHold);
-    // Bow/sit forward as flesh decays; only stretch forward flat onto the stomach once the skeleton emerges!
-    const slump = standHold ? 0 : d1 > 0 ? smoothRange(d1, 0.08, 0.68) : 0;
-    const boneFallRaw = THREE.MathUtils.clamp((d1 - 0.78) / 0.22 + d2 * 1.45, 0, 1);
-    const fall = standHold ? 0 : d1 >= 0.78 || d2 > 0 ? easeOutCubic(boneFallRaw) : 0;
+    // Kneel & bow forward while skin/muscle dissolve; bones physically detach & collapse separately in d2 (no rigid board flop!)
+    const slump = standHold ? 0 : d1 > 0 ? smoothRange(d1, 0.1, 0.85) : 0;
+    const fall = 0;
 
     if (exploded) {
       const flatY = THREE.MathUtils.lerp(-7.15, -7.32, fall);
@@ -2771,60 +2987,29 @@ export function createTitanRig(): TitanRig {
               : 0
         : 0;
 
+    // Progressive limb-loss crawling targets are applied right before damping below so entering crawl AND standing back up are buttery smooth!
+    let crawlTargets: ReturnType<typeof computeCrawlTargets> | null = null;
     if (crawling) {
-      const cArms = p.crawlArms ?? 2;
-      const pull = moving ? Math.sin(walkPhase) : 0;
-      const hasL = states?.leftUpperArm !== 'severed';
-      const hasR = states?.rightUpperArm !== 'severed';
-      const twoArms = cArms >= 2 && hasL && hasR;
-      const bodyRock = moving ? Math.sin(walkPhase) * (twoArms ? 0.14 : 0.22) : 0;
-
-      body.position.y = (0.95 + (moving ? Math.abs(Math.sin(walkPhase)) * 0.18 : breathe * 0.04)) * SCALE;
-      body.position.z = 10.2 * SCALE;
-      body.rotation.x = -1.38;
-      body.rotation.z = bodyRock;
-
-      upperBody.rotation.x = 0.12;
-      upperBody.rotation.y =
-        attackAction === 'punchR'
-          ? -punchWind * 0.36 + punchSnap * 0.48
-          : attackAction === 'punchL'
-            ? punchWind * 0.36 - punchSnap * 0.48
-            : moving
-              ? -pull * (twoArms ? 0.16 : 0.24)
-              : 0;
-
-      const lPunchLow = attackAction === 'punchL' ? punchSnap : 0;
-      const rPunchLow = attackAction === 'punchR' ? punchSnap : 0;
-      leftArm.shoulder.rotation.set(
-        hasL ? 1.55 + (twoArms ? pull * 0.72 : pull * 0.85) + lPunchLow * 0.45 - (attackAction === 'punchL' ? punchWind * 0.45 : 0) : 0,
-        0,
-        -0.38 + lPunchLow * 0.22
-      );
-      rightArm.shoulder.rotation.set(
-        hasR ? 1.55 + (twoArms ? -pull * 0.72 : pull * 0.85) + rPunchLow * 0.45 - (attackAction === 'punchR' ? punchWind * 0.45 : 0) : 0,
-        0,
-        0.38 - rPunchLow * 0.22
-      );
-      leftArm.elbow.rotation.x = hasL ? 0.45 + Math.max(0, -pull) * 0.55 - lPunchLow * 0.35 : 0;
-      rightArm.elbow.rotation.x = hasR ? 0.45 + Math.max(0, pull) * 0.55 - rPunchLow * 0.35 : 0;
-
-      headGroup.rotation.x = 1.15;
-      headGroup.rotation.y = Math.sin(p.time * 1.1) * 0.05;
-      jawPivot.rotation.x = -0.1 - (lPunchLow + rPunchLow) * 0.25;
-      hairBackGroup.rotation.x = -0.1;
-
-      leftLeg.hip.rotation.x = 0.12;
-      rightLeg.hip.rotation.x = 0.12;
-      leftLeg.knee.rotation.x = -0.15;
-      rightLeg.knee.rotation.x = -0.15;
-
-      const crawlDeadEyes = Boolean(p.eyesClosedOverride) || d1 > 0.05;
-      for (let i = 0; i < upperLids.length; i++) {
-        upperLids[i].position.y = crawlDeadEyes ? 1.15 : 1.4;
-        lowerLids[i].position.y = crawlDeadEyes ? 1.28 : 1.15;
-      }
-      return { footstepSide: null };
+      const hasUpperL = states?.leftUpperArm !== 'severed';
+      const hasUpperR = states?.rightUpperArm !== 'severed';
+      const hasLowerL = hasUpperL && states?.leftLowerArm !== 'severed';
+      const hasLowerR = hasUpperR && states?.rightLowerArm !== 'severed';
+      const armLState: CrawlArmState = p.crawlArmStateL ?? (!hasUpperL ? 'none' : hasLowerL ? 'full' : 'stump');
+      const armRState: CrawlArmState = p.crawlArmStateR ?? (!hasUpperR ? 'none' : hasLowerR ? 'full' : 'stump');
+      const heightStage: CrawlHeightStage = p.crawlHeightStage ?? 'knees';
+      crawlTargets = computeCrawlTargets({
+        heightStage,
+        armL: armLState,
+        armR: armRState,
+        moving,
+        phase: walkPhase,
+        time: p.time,
+        breathe,
+        punchL: attackAction === 'punchL' ? punchSnap : 0,
+        punchR: attackAction === 'punchR' ? punchSnap : 0,
+        rigType: 'attack',
+        crawlMode: p.crawlMode,
+      });
     }
 
     const limpDrop = limping ? Math.max(0, Math.sin(walkPhase + (limpSide < 0 ? Math.PI : 0))) * 0.65 * walkAmp : 0;
@@ -2835,8 +3020,8 @@ export function createTitanRig(): TitanRig {
     const kPhaseB = smoothRange(kneel, 0.45, 1.0);
     let baseBodyY = walkBob;
     if (kneel > 0.001) {
-      baseBodyY = THREE.MathUtils.lerp(baseBodyY, -2.15, kPhaseA);
-      baseBodyY = THREE.MathUtils.lerp(baseBodyY, 1.48, kPhaseB);
+      // Drop smoothly straight onto both knees (shins flat behind, knees dead flush on y=0 — NO belly-flop jump!)
+      baseBodyY = THREE.MathUtils.lerp(baseBodyY, -3.38, easeOutCubic(kPhaseA));
     }
     if (grabReach > 0 && kneel < 0.1) {
       // Deep athletic bend-down crouch toward the player on the ground!
@@ -2885,7 +3070,8 @@ export function createTitanRig(): TitanRig {
                 ? THREE.MathUtils.lerp(1.52, 0.65, easeOutCubic((ap - 0.72) / 0.28))
                 : 1.52
               : 0;
-    const kneelRotX = kneel > 0.001 ? THREE.MathUtils.lerp(-0.24 * kPhaseA, -1.48, kPhaseB) : 0;
+    // Stay upright at pelvis on knees (leaning back happens naturally at upper torso + slumped neck!)
+    const kneelRotX = kneel > 0.001 ? 0.04 * kPhaseB : 0;
     const targetBodyRotX = fall > 0 ? fallRotX : trip > 0 ? tripRotX : specialRotX !== 0 ? specialRotX : kneel > 0.001 ? kneelRotX : diveRotX;
     const targetBodyRotZ =
       fall * 0.05 +
@@ -3004,14 +3190,15 @@ export function createTitanRig(): TitanRig {
     const lKneeBuckle = buckle > 0 ? THREE.MathUtils.lerp(lKneeX, -2.55, buckle) : lKneeX;
     const rKneeBuckle = buckle > 0 ? THREE.MathUtils.lerp(rKneeX, -2.55, buckle) : rKneeX;
 
-    const kHip = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lHipBuckle, 0.95, kPhaseA), -0.06, kPhaseB);
-    const kHipR = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rHipBuckle, 0.95, kPhaseA), 0.05, kPhaseB);
-    const kKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lKneeBuckle, -1.8, kPhaseA), -0.14, kPhaseB);
-    const kKneeR = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rKneeBuckle, -1.8, kPhaseA), -0.08, kPhaseB);
+    // Kneeling pose: knees slightly forward of hips, shins flat backward along y=0 (0.42 - 1.99 = -1.57 rad!)
+    const kHip = THREE.MathUtils.lerp(lHipBuckle, 0.42, easeOutCubic(kPhaseA));
+    const kHipR = THREE.MathUtils.lerp(rHipBuckle, 0.42, easeOutCubic(kPhaseA));
+    const kKnee = THREE.MathUtils.lerp(lKneeBuckle, -1.99, easeOutCubic(kPhaseA));
+    const kKneeR = THREE.MathUtils.lerp(rKneeBuckle, -1.99, easeOutCubic(kPhaseA));
     const targetLHipX = THREE.MathUtils.lerp(kHip, 0.04, fall);
     const targetRHipX = THREE.MathUtils.lerp(kHipR, 0.04, fall);
-    const targetLHipZ = freeFall ? -0.22 : buckle * -0.28 - kPhaseB * 0.14;
-    const targetRHipZ = freeFall ? 0.22 : buckle * 0.28 + kPhaseB * 0.14;
+    const targetLHipZ = freeFall ? -0.22 : buckle * -0.28 - kPhaseA * 0.1;
+    const targetRHipZ = freeFall ? 0.22 : buckle * 0.28 + kPhaseA * 0.1;
     const targetLKneeX = THREE.MathUtils.lerp(kKnee, -0.08, fall);
     const targetRKneeX = THREE.MathUtils.lerp(kKneeR, -0.08, fall);
 
@@ -3086,11 +3273,12 @@ export function createTitanRig(): TitanRig {
         (eatLift > 0 ? eatLift * 0.14 : 0) +
         (freeFall ? 0.18 - freeFallDive * 0.25 : 0) +
         (airborne && !freeFall ? -0.14 : 0),
-      -0.56,
+      0.34,
       kneel
     );
     const buckledTorsoX = buckle > 0 ? THREE.MathUtils.lerp(baseTorsoX, -0.45, buckle) : baseTorsoX;
-    const slumpedTorsoX = THREE.MathUtils.lerp(buckledTorsoX, -1.08, slump);
+    // Lean BACK while kneeling & dissolving (never flop face-down into the dirt!)
+    const slumpedTorsoX = THREE.MathUtils.lerp(buckledTorsoX, 0.52, slump);
     const targetTorsoX = THREE.MathUtils.lerp(slumpedTorsoX, -0.05, Math.max(fall, trip));
     const targetTorsoY =
       punchTwist +
@@ -3410,24 +3598,24 @@ export function createTitanRig(): TitanRig {
     const holdR = holdGripActive && holdingSide === 'right';
     const lSX = holdL
       ? 0.92
-      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderX, 0.26, kneel), 0.85, slump);
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderX, -0.26, kneel), -0.44, slump);
     const rSX = holdR
       ? 0.92
-      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderX, 0.26, kneel), 0.85, slump);
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderX, -0.26, kneel), -0.44, slump);
     const targetLShX = THREE.MathUtils.lerp(lSX, 0.16, holdL ? 0 : fall);
     const targetRShX = THREE.MathUtils.lerp(rSX, 0.16, holdR ? 0 : fall);
     const targetLShZ = holdL
       ? -0.26
-      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderZ, -0.1, kneel), -0.44, fall);
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderZ, -0.22, kneel), -0.44, fall);
     const targetRShZ = holdR
       ? 0.26
-      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderZ, 0.1, kneel), 0.44, fall);
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderZ, 0.22, kneel), 0.44, fall);
     const targetLElbX = holdL
       ? 1.05
-      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lElbowX, 0.26, kneel), 0.14, fall);
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lElbowX, 0.28, kneel), 0.14, fall);
     const targetRElbX = holdR
       ? 1.05
-      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rElbowX, 0.26, kneel), 0.14, fall);
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rElbowX, 0.28, kneel), 0.14, fall);
 
     const baseHeadX = THREE.MathUtils.lerp(
       0.08 +
@@ -3441,15 +3629,16 @@ export function createTitanRig(): TitanRig {
         (isShoveOff ? -shoveDrive * 0.28 : 0) +
         (isShovedOff ? 0.18 * Math.sin(ap * Math.PI) : 0) +
         (freeFall ? -0.25 * freeFallDive : 0),
-      -0.32,
+      -0.62,
       kneel
     );
-    const slumpedHeadX = THREE.MathUtils.lerp(baseHeadX, -0.68, slump);
+    const slumpedHeadX = THREE.MathUtils.lerp(baseHeadX, -0.82, slump);
     const targetHeadX = THREE.MathUtils.lerp(slumpedHeadX, 0.04, fall);
     const targetHeadY =
       (isPinnedDown ? pinHit1 * 0.72 - pinHit2 * 0.72 + Math.sin(p.time * 8.5) * 0.08 : Math.sin(p.time * 0.9) * 0.04 * (1 - kneel)) -
       punchTwist * 0.55 -
-      throwTwist * 0.45 +
+      throwTwist * 0.45 -
+      kneel * 0.18 +
       fall * 0.42;
     const targetJawX = THREE.MathUtils.lerp(
       -0.04 -
@@ -3471,60 +3660,88 @@ export function createTitanRig(): TitanRig {
       (freeFall ? 0.28 : 0) -
       Math.sin(p.time * 2.4) * 0.03;
 
-    // ── SILKY SMOOTH POSE INTERPOLATION (faster during explosive attacks, smooth on stance change!) ──
+    // Apply progressive limb-loss crawl pose targets before smoothing so dropping down & standing up are silky smooth!
+    const effBodyY = crawlTargets ? crawlTargets.bodyY * SCALE : targetBodyY;
+    const effBodyZ = crawlTargets ? crawlTargets.bodyZ * SCALE : 0;
+    const effBodyRotX = crawlTargets ? crawlTargets.bodyRotX : targetBodyRotX;
+    const effBodyRotZ = crawlTargets ? crawlTargets.bodyRotZ : targetBodyRotZ;
+    const effTorsoX = crawlTargets ? crawlTargets.torsoX : targetTorsoX;
+    const effTorsoY = crawlTargets ? crawlTargets.torsoY : targetTorsoY;
+    const effLShX = crawlTargets ? crawlTargets.lShX : targetLShX;
+    const effLShZ = crawlTargets ? crawlTargets.lShZ : targetLShZ;
+    const effLElbX = crawlTargets ? crawlTargets.lElbX : targetLElbX;
+    const effRShX = crawlTargets ? crawlTargets.rShX : targetRShX;
+    const effRShZ = crawlTargets ? crawlTargets.rShZ : targetRShZ;
+    const effRElbX = crawlTargets ? crawlTargets.rElbX : targetRElbX;
+    const effLHipX = crawlTargets ? crawlTargets.lHipX : targetLHipX;
+    const effRHipX = crawlTargets ? crawlTargets.rHipX : targetRHipX;
+    const effLKneeX = crawlTargets ? crawlTargets.lKneeX : targetLKneeX;
+    const effRKneeX = crawlTargets ? crawlTargets.rKneeX : targetRKneeX;
+    const effHeadX = crawlTargets ? crawlTargets.headX : targetHeadX;
+    const effHeadY = crawlTargets ? crawlTargets.headY : targetHeadY;
+    const effHeadZ = crawlTargets ? crawlTargets.headZ : kneel * 0.16;
+    const effJawX = crawlTargets ? crawlTargets.jawX - roar * 0.42 : targetJawX;
+
+    // ── SILKY SMOOTH POSE INTERPOLATION (slower push-up when rising from crawl -> standing!) ──
     const isAttacking = attackAction !== 'none';
-    const stanceDamp = isAttacking ? 18 : blocking ? 14 : 7.5;
-    const legDamp = isAttacking ? 16 : 9.5;
+    const wasDown = smBodyRotX < -0.22 || smBodyY < -1.8 * SCALE;
+    const risingFromCrawl = !crawling && kneel < 0.05 && wasDown;
+    const stanceDamp = risingFromCrawl ? 3.2 : crawling ? 5.6 : isAttacking ? 18 : blocking ? 14 : 7.5;
+    const legDamp = risingFromCrawl ? 3.4 : crawling ? 5.6 : isAttacking ? 16 : 9.5;
     const dtSafe = Math.max(0.001, p.dt);
     if (!smPoseInitialized) {
       smPoseInitialized = true;
-      smBodyY = targetBodyY;
-      smBodyRotX = targetBodyRotX;
-      smBodyRotZ = targetBodyRotZ;
-      smTorsoX = targetTorsoX;
-      smTorsoY = targetTorsoY;
-      smLShX = targetLShX;
-      smLShZ = targetLShZ;
-      smLElbX = targetLElbX;
-      smRShX = targetRShX;
-      smRShZ = targetRShZ;
-      smRElbX = targetRElbX;
-      smLHipX = targetLHipX;
-      smRHipX = targetRHipX;
+      smBodyY = effBodyY;
+      smBodyZ = effBodyZ;
+      smBodyRotX = effBodyRotX;
+      smBodyRotZ = effBodyRotZ;
+      smTorsoX = effTorsoX;
+      smTorsoY = effTorsoY;
+      smLShX = effLShX;
+      smLShZ = effLShZ;
+      smLElbX = effLElbX;
+      smRShX = effRShX;
+      smRShZ = effRShZ;
+      smRElbX = effRElbX;
+      smLHipX = effLHipX;
+      smRHipX = effRHipX;
       smLHipZ = targetLHipZ;
       smRHipZ = targetRHipZ;
-      smLKneeX = targetLKneeX;
-      smRKneeX = targetRKneeX;
-      smHeadX = targetHeadX;
-      smHeadY = targetHeadY;
-      smJawX = targetJawX;
+      smLKneeX = effLKneeX;
+      smRKneeX = effRKneeX;
+      smHeadX = effHeadX;
+      smHeadY = effHeadY;
+      smHeadZ = effHeadZ;
+      smJawX = effJawX;
       smHairBackX = targetHairBackX;
     } else {
-      smBodyY = THREE.MathUtils.damp(smBodyY, targetBodyY, legDamp, dtSafe);
-      smBodyRotX = THREE.MathUtils.damp(smBodyRotX, targetBodyRotX, stanceDamp, dtSafe);
-      smBodyRotZ = THREE.MathUtils.damp(smBodyRotZ, targetBodyRotZ, stanceDamp, dtSafe);
-      smTorsoX = THREE.MathUtils.damp(smTorsoX, targetTorsoX, stanceDamp, dtSafe);
-      smTorsoY = THREE.MathUtils.damp(smTorsoY, targetTorsoY, stanceDamp, dtSafe);
-      smLShX = THREE.MathUtils.damp(smLShX, targetLShX, stanceDamp, dtSafe);
-      smLShZ = THREE.MathUtils.damp(smLShZ, targetLShZ, stanceDamp, dtSafe);
-      smLElbX = THREE.MathUtils.damp(smLElbX, targetLElbX, stanceDamp, dtSafe);
-      smRShX = THREE.MathUtils.damp(smRShX, targetRShX, stanceDamp, dtSafe);
-      smRShZ = THREE.MathUtils.damp(smRShZ, targetRShZ, stanceDamp, dtSafe);
-      smRElbX = THREE.MathUtils.damp(smRElbX, targetRElbX, stanceDamp, dtSafe);
-      smLHipX = THREE.MathUtils.damp(smLHipX, targetLHipX, legDamp, dtSafe);
-      smRHipX = THREE.MathUtils.damp(smRHipX, targetRHipX, legDamp, dtSafe);
+      smBodyY = THREE.MathUtils.damp(smBodyY, effBodyY, legDamp, dtSafe);
+      smBodyZ = THREE.MathUtils.damp(smBodyZ, effBodyZ, legDamp, dtSafe);
+      smBodyRotX = THREE.MathUtils.damp(smBodyRotX, effBodyRotX, stanceDamp, dtSafe);
+      smBodyRotZ = THREE.MathUtils.damp(smBodyRotZ, effBodyRotZ, stanceDamp, dtSafe);
+      smTorsoX = THREE.MathUtils.damp(smTorsoX, effTorsoX, stanceDamp, dtSafe);
+      smTorsoY = THREE.MathUtils.damp(smTorsoY, effTorsoY, stanceDamp, dtSafe);
+      smLShX = THREE.MathUtils.damp(smLShX, effLShX, stanceDamp, dtSafe);
+      smLShZ = THREE.MathUtils.damp(smLShZ, effLShZ, stanceDamp, dtSafe);
+      smLElbX = THREE.MathUtils.damp(smLElbX, effLElbX, stanceDamp, dtSafe);
+      smRShX = THREE.MathUtils.damp(smRShX, effRShX, stanceDamp, dtSafe);
+      smRShZ = THREE.MathUtils.damp(smRShZ, effRShZ, stanceDamp, dtSafe);
+      smRElbX = THREE.MathUtils.damp(smRElbX, effRElbX, stanceDamp, dtSafe);
+      smLHipX = THREE.MathUtils.damp(smLHipX, effLHipX, legDamp, dtSafe);
+      smRHipX = THREE.MathUtils.damp(smRHipX, effRHipX, legDamp, dtSafe);
       smLHipZ = THREE.MathUtils.damp(smLHipZ, targetLHipZ, legDamp, dtSafe);
       smRHipZ = THREE.MathUtils.damp(smRHipZ, targetRHipZ, legDamp, dtSafe);
-      smLKneeX = THREE.MathUtils.damp(smLKneeX, targetLKneeX, legDamp, dtSafe);
-      smRKneeX = THREE.MathUtils.damp(smRKneeX, targetRKneeX, legDamp, dtSafe);
-      smHeadX = THREE.MathUtils.damp(smHeadX, targetHeadX, stanceDamp, dtSafe);
-      smHeadY = THREE.MathUtils.damp(smHeadY, targetHeadY, stanceDamp, dtSafe);
-      smJawX = THREE.MathUtils.damp(smJawX, targetJawX, 16, dtSafe);
+      smLKneeX = THREE.MathUtils.damp(smLKneeX, effLKneeX, legDamp, dtSafe);
+      smRKneeX = THREE.MathUtils.damp(smRKneeX, effRKneeX, legDamp, dtSafe);
+      smHeadX = THREE.MathUtils.damp(smHeadX, effHeadX, stanceDamp, dtSafe);
+      smHeadY = THREE.MathUtils.damp(smHeadY, effHeadY, stanceDamp, dtSafe);
+      smHeadZ = THREE.MathUtils.damp(smHeadZ, effHeadZ, stanceDamp, dtSafe);
+      smJawX = THREE.MathUtils.damp(smJawX, effJawX, 16, dtSafe);
       smHairBackX = THREE.MathUtils.damp(smHairBackX, targetHairBackX, 10, dtSafe);
     }
 
     body.position.y = smBodyY;
-    body.position.z = 0;
+    body.position.z = smBodyZ;
     body.rotation.x = smBodyRotX;
     body.rotation.z = smBodyRotZ;
     leftLeg.hip.rotation.x = smLHipX;
@@ -3538,6 +3755,7 @@ export function createTitanRig(): TitanRig {
     leftArm.shoulder.rotation.x = smLShX;
     rightArm.shoulder.rotation.x = smRShX;
     leftArm.shoulder.rotation.z = smLShZ;
+    headGroup.rotation.z = smHeadZ;
     rightArm.shoulder.rotation.z = smRShZ;
     leftArm.elbow.rotation.x = smLElbX;
     rightArm.elbow.rotation.x = smRElbX;
@@ -3719,6 +3937,20 @@ export function createTitanRig(): TitanRig {
     leftHandSocket: leftArm.handSocket,
     rightHandSocket: rightArm.handSocket,
     worldHeight: 16.04 * SCALE,
+    animJoints: {
+      body,
+      torso: upperBody,
+      head: headGroup,
+      jaw: jawPivot,
+      lShoulder: leftArm.shoulder,
+      rShoulder: rightArm.shoulder,
+      lElbow: leftArm.elbow,
+      rElbow: rightArm.elbow,
+      lHip: leftLeg.hip,
+      rHip: rightLeg.hip,
+      lKnee: leftLeg.knee,
+      rKnee: rightLeg.knee,
+    },
     updatePose,
     dispose: () => {
       geometries.forEach((g) => g.dispose());

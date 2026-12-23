@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PartState, TitanPartKey } from './types';
 import { TitanPoseParams, TitanRig } from './titan';
+import { computeCrawlTargets } from './titanMath';
 
 function mulberry32(seed: number) {
   let s = seed >>> 0;
@@ -753,7 +754,7 @@ export function createArmoredTitanRig(): TitanRig {
   napeSeatSocket.position.set(0, 5.35, 0.5);
   upperBody.add(napeSeatSocket);
   const napePeekSocket = new THREE.Object3D();
-  napePeekSocket.position.set(0, 5.6, 1.52);
+  napePeekSocket.position.set(0, 5.42, 1.24);
   upperBody.add(napePeekSocket);
   const exitSocket = new THREE.Object3D();
   exitSocket.position.set(0, 6.4, 2.4);
@@ -1188,7 +1189,7 @@ export function createArmoredTitanRig(): TitanRig {
     const isGoneOrUnformed = (pk: TitanPartKey): boolean => {
       const st = states[pk];
       if (st === 'severed' || st === 'bandaged') return true;
-      if (st === 'regenerating') return (regens?.[pk] ?? 0) < 0.35;
+      if (st === 'regenerating') return (regens?.[pk] ?? 0) < 0.44;
       return false;
     };
     if (key === 'leftLowerArm') return isGoneOrUnformed('leftUpperArm');
@@ -1300,12 +1301,24 @@ export function createArmoredTitanRig(): TitanRig {
         }
       }
 
-      // 2) Per-part regeneration (bone -> muscle -> armor)
+      // 2) Per-part regeneration (bone shoots out from stump -> muscle wraps -> armor locks on top!)
+      let isRegenLimb = false;
+      let regenLen = 1;
+      let regenRad = 1;
       if (states?.[part] === 'regenerating') {
         const rp = THREE.MathUtils.clamp(regens?.[part] ?? 0, 0, 1);
-        if (entry.layer === 'bone') s = Math.min(s, smoothRange(rp, 0.0, 0.42));
-        else if (entry.layer === 'muscle') s = Math.min(s, smoothRange(rp, 0.3, 0.72));
-        else s = Math.min(s, smoothRange(rp, 0.62, 0.98));
+        isRegenLimb = true;
+        if (entry.layer === 'bone') {
+          regenLen = easeOutCubic(smoothRange(rp, 0.0, 0.42));
+          regenRad = regenLen <= 0.02 ? 0 : Math.max(0.45, Math.min(1, regenLen * 1.3));
+        } else if (entry.layer === 'muscle') {
+          regenLen = easeOutCubic(smoothRange(rp, 0.28, 0.72));
+          regenRad = regenLen <= 0.02 ? 0 : THREE.MathUtils.lerp(0.42, 1, regenLen);
+        } else {
+          regenLen = easeOutCubic(smoothRange(rp, 0.58, 1.0));
+          regenRad = regenLen <= 0.02 ? 0 : THREE.MathUtils.lerp(0.55, 1, regenLen);
+        }
+        s = Math.min(s, regenLen);
       }
 
       // 3) Smooth dissolution: armor cracks off -> muscle melts -> bones detach & FALL DOWN piece by piece!
@@ -1392,11 +1405,71 @@ export function createArmoredTitanRig(): TitanRig {
         entry.obj.visible = false;
       } else {
         entry.obj.visible = true;
-        entry.obj.scale.set(
-          entry.baseScale.x * Math.max(0.05, s),
-          entry.baseScale.y * Math.max(0.05, s),
-          entry.baseScale.z * Math.max(0.05, s)
-        );
+        if (isRegenLimb && !entry.detached) {
+          const isFoot = part === 'leftFoot' || part === 'rightFoot';
+          const isHand = part === 'leftHand' || part === 'rightHand';
+          const isUpperArm = part === 'leftUpperArm' || part === 'rightUpperArm';
+          const isLowerArm = part === 'leftLowerArm' || part === 'rightLowerArm';
+          const isUpperLeg = part === 'leftUpperLeg' || part === 'rightUpperLeg';
+          const isLowerLeg = part === 'leftLowerLeg' || part === 'rightLowerLeg';
+          const isLowerTorso = part === 'lowerTorso';
+          const isHead = part === 'head';
+          if (isUpperArm || isLowerArm || isUpperLeg || isLowerLeg || isLowerTorso || isHead) {
+            const anchorY = isLowerTorso ? 0.56 : 0;
+            entry.obj.position.set(
+              entry.basePos.x,
+              anchorY + (entry.basePos.y - anchorY) * regenLen,
+              entry.basePos.z
+            );
+            entry.obj.scale.set(
+              entry.baseScale.x * Math.max(0.05, regenRad),
+              entry.baseScale.y * Math.max(0.05, regenLen),
+              entry.baseScale.z * Math.max(0.05, regenRad)
+            );
+          } else if (isHand) {
+            // Armored fistGroup sits at wrist pivot -> grow downward from top wrist collar (+0.58)
+            const anchorY = 0.58;
+            entry.obj.position.set(
+              entry.basePos.x,
+              anchorY + (entry.basePos.y - anchorY) * regenLen,
+              entry.basePos.z
+            );
+            entry.obj.scale.set(
+              entry.baseScale.x * Math.max(0.05, regenRad),
+              entry.baseScale.y * Math.max(0.05, regenLen),
+              entry.baseScale.z * Math.max(0.05, regenRad)
+            );
+          } else if (isFoot) {
+            // Armored footGroup sits at ankle pivot -> grow forward (-Z) from back of heel (+0.45)
+            const anchorZ = 0.45;
+            entry.obj.position.set(
+              entry.basePos.x,
+              entry.basePos.y,
+              anchorZ + (entry.basePos.z - anchorZ) * regenLen
+            );
+            entry.obj.scale.set(
+              entry.baseScale.x * Math.max(0.05, regenRad),
+              entry.baseScale.y * Math.max(0.05, regenRad),
+              entry.baseScale.z * Math.max(0.05, regenLen)
+            );
+          } else {
+            entry.obj.position.copy(entry.basePos);
+            entry.obj.scale.set(
+              entry.baseScale.x * Math.max(0.05, s),
+              entry.baseScale.y * Math.max(0.05, s),
+              entry.baseScale.z * Math.max(0.05, s)
+            );
+          }
+        } else {
+          if (!entry.detached) {
+            entry.obj.position.copy(entry.basePos);
+          }
+          entry.obj.scale.set(
+            entry.baseScale.x * Math.max(0.05, s),
+            entry.baseScale.y * Math.max(0.05, s),
+            entry.baseScale.z * Math.max(0.05, s)
+          );
+        }
       }
     }
 
@@ -1911,53 +1984,60 @@ export function createArmoredTitanRig(): TitanRig {
     const targetHairBackX = -0.05 - walkAmp * 0.16 - roar * 0.22 - (isArmoredCharge ? 0.22 : 0);
 
     if (crawling) {
-      const cArms = p.crawlArms ?? 2;
-      const pull = movingCrawl ? Math.sin(walkPhase) : 0;
-      const hasL = isPartAlive(states, 'leftUpperArm', regens, p.exploded);
-      const hasR = isPartAlive(states, 'rightUpperArm', regens, p.exploded);
-      const twoArms = cArms >= 2 && hasL && hasR;
-      const bodyRock = movingCrawl ? Math.sin(walkPhase) * (twoArms ? 0.14 : 0.22) : 0;
+      const hasUpperL = isPartAlive(states, 'leftUpperArm', regens, p.exploded);
+      const hasUpperR = isPartAlive(states, 'rightUpperArm', regens, p.exploded);
+      const hasLowerL = hasUpperL && isPartAlive(states, 'leftLowerArm', regens, p.exploded);
+      const hasLowerR = hasUpperR && isPartAlive(states, 'rightLowerArm', regens, p.exploded);
+      const armLState = p.crawlArmStateL ?? (!hasUpperL ? 'none' : hasLowerL ? 'full' : 'stump');
+      const armRState = p.crawlArmStateR ?? (!hasUpperR ? 'none' : hasLowerR ? 'full' : 'stump');
+      const heightStage = p.crawlHeightStage ?? (p.exploded ? 'chest' : 'knees');
+      const ct = computeCrawlTargets({
+        heightStage,
+        armL: armLState,
+        armR: armRState,
+        moving: movingCrawl,
+        phase: walkPhase,
+        time: p.time,
+        breathe,
+        punchL: isPunchL ? Math.sin(ap * Math.PI) : 0,
+        punchR: isPunchR ? Math.sin(ap * Math.PI) : 0,
+        rigType: 'armored',
+        crawlMode: p.crawlMode,
+      });
 
-      targetBodyY = 0.95 + (movingCrawl ? Math.abs(Math.sin(walkPhase)) * 0.18 : breathe * 0.04);
-      targetBodyZ = 10.2;
-      targetBodyRotX = -1.38;
-      targetBodyRotZ = bodyRock;
-      targetTorsoX = 0.12;
-      targetTorsoY =
-        isPunchR
-          ? -0.35 * Math.sin(ap * Math.PI)
-          : isPunchL
-            ? 0.35 * Math.sin(ap * Math.PI)
-            : movingCrawl
-              ? -pull * (twoArms ? 0.16 : 0.24)
-              : 0;
+      targetBodyY = ct.bodyY;
+      targetBodyZ = ct.bodyZ;
+      targetBodyRotX = ct.bodyRotX;
+      targetBodyRotZ = ct.bodyRotZ;
+      targetTorsoX = ct.torsoX;
+      targetTorsoY = ct.torsoY;
       targetTorsoZ = 0;
 
-      const lPunchLow = isPunchL ? Math.sin(ap * Math.PI) : 0;
-      const rPunchLow = isPunchR ? Math.sin(ap * Math.PI) : 0;
-      lShX = hasL ? 1.55 + (twoArms ? pull * 0.72 : pull * 0.85) + lPunchLow * 0.45 : 0;
-      rShX = hasR ? 1.55 + (twoArms ? -pull * 0.72 : pull * 0.85) + rPunchLow * 0.45 : 0;
+      lShX = ct.lShX;
+      rShX = ct.rShX;
       lShY = 0;
       rShY = 0;
-      lShZ = -0.38 + lPunchLow * 0.22;
-      rShZ = 0.38 - rPunchLow * 0.22;
-      lElbX = hasL ? 0.45 + Math.max(0, -pull) * 0.55 - lPunchLow * 0.3 : 0;
-      rElbX = hasR ? 0.45 + Math.max(0, pull) * 0.55 - rPunchLow * 0.3 : 0;
+      lShZ = ct.lShZ;
+      rShZ = ct.rShZ;
+      lElbX = ct.lElbX;
+      rElbX = ct.rElbX;
 
-      targetLHipX = 0.12;
-      targetRHipX = 0.12;
-      targetLKneeX = -0.15;
-      targetRKneeX = -0.15;
+      targetLHipX = ct.lHipX;
+      targetRHipX = ct.rHipX;
+      targetLKneeX = ct.lKneeX;
+      targetRKneeX = ct.rKneeX;
       targetLHipZ = 0;
       targetRHipZ = 0;
 
-      targetHeadX = 1.15;
-      targetHeadY = Math.sin(p.time * 1.1) * 0.05;
+      targetHeadX = ct.headX;
+      targetHeadY = ct.headY;
     }
 
-    // Responsive yet weighty exponential damping (zero stiff snapping!)
-    const bodyDamp = kneel > 0.01 ? 7.2 : 9.2;
-    const armDamp = isArmoredCharge ? 12.5 : isEatingNow ? 13.0 : 11.2;
+    // Responsive yet weighty exponential damping (slower push-up when rising from crawl -> standing!)
+    const wasDown = smBodyRotX < -0.25 || smBodyY < -1.8;
+    const risingFromCrawl = !crawling && kneel < 0.05 && wasDown;
+    const bodyDamp = risingFromCrawl ? 3.2 : crawling ? 5.6 : kneel > 0.01 ? 7.2 : 9.2;
+    const armDamp = risingFromCrawl ? 4.2 : isArmoredCharge ? 12.5 : isEatingNow ? 13.0 : 11.2;
     const jawDamp = isEatingNow && ap >= 0.4 && ap <= 0.56 ? 22.0 : 6.4;
 
     if (!smPoseInit) {
@@ -2052,6 +2132,20 @@ export function createArmoredTitanRig(): TitanRig {
     leftHandSocket: leftArm.handSocket,
     rightHandSocket: rightArm.handSocket,
     worldHeight: LOCAL_TOP_HEIGHT * SCALE,
+    animJoints: {
+      body,
+      torso: upperBody,
+      head: headGroup,
+      jaw: jawPivot,
+      lShoulder: leftArm.shoulder,
+      rShoulder: rightArm.shoulder,
+      lElbow: leftArm.elbow,
+      rElbow: rightArm.elbow,
+      lHip: leftLeg.hip,
+      rHip: rightLeg.hip,
+      lKnee: leftLeg.knee,
+      rKnee: rightLeg.knee,
+    },
     updatePose,
     dispose: () => {
       geometries.forEach((g) => g.dispose());
