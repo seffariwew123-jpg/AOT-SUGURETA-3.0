@@ -9,7 +9,6 @@ interface LayerItem {
   distFromChest: number;
   heightNorm: number;
   baseScale: THREE.Vector3;
-  origMat?: THREE.Material;
 }
 
 function makeMuscleTexture(): THREE.CanvasTexture {
@@ -311,16 +310,7 @@ export function createFemaleTitanRig(): TitanRig {
     heightNorm: number,
     part: TitanPartKey
   ): T => {
-    const origMat = obj instanceof THREE.Mesh ? (obj.material as THREE.Material) : undefined;
-    layers.push({
-      obj,
-      layer,
-      part,
-      distFromChest: THREE.MathUtils.clamp(distFromChest, 0, 1),
-      heightNorm: THREE.MathUtils.clamp(heightNorm, 0, 1),
-      baseScale: obj.scale.clone(),
-      origMat,
-    });
+    layers.push({ obj, layer, part, distFromChest, heightNorm, baseScale: obj.scale.clone() });
     return obj;
   };
 
@@ -499,28 +489,28 @@ export function createFemaleTitanRig(): TitanRig {
   upperBody.add(chestCore);
 
   // Pale ivory upper chest / collarbone armor plate + diagonal crimson sternum slits!
-  const collarPlate = makeBox(3.76, 1.06, 1.82, skinLightMat, 'skin', 0.1, 0.79, 'upperTorso');
-  collarPlate.position.set(0, 4.02, -0.06);
+  const collarPlate = makeBox(3.76, 1.14, 1.82, skinLightMat, 'skin', 0.1, 0.79, 'upperTorso');
+  collarPlate.position.set(0, 3.92, -0.06);
   upperBody.add(collarPlate);
 
-  // Crisp blocky feminine bust plates (raised higher onto upper pectoral line!)
+  // Crisp blocky feminine bust plates (pale ivory with sharp dark under-bust crease!)
   for (const s of [-1, 1] as const) {
-    const bustMain = makeBox(1.52, 1.2, 0.64, skinLightMat, 'skin', 0.08, 0.75, 'upperTorso');
-    bustMain.position.set(s * 0.88, 3.44, -1.06);
+    const bustMain = makeBox(1.52, 1.24, 0.62, skinLightMat, 'skin', 0.08, 0.73, 'upperTorso');
+    bustMain.position.set(s * 0.88, 3.04, -1.04);
     upperBody.add(bustMain);
 
-    const bustFront = makeBox(1.26, 0.92, 0.24, skinLightMat, 'skin', 0.08, 0.75, 'upperTorso');
-    bustFront.position.set(s * 0.88, 3.42, -1.4);
+    const bustFront = makeBox(1.26, 0.96, 0.24, skinLightMat, 'skin', 0.08, 0.73, 'upperTorso');
+    bustFront.position.set(s * 0.88, 3.02, -1.38);
     upperBody.add(bustFront);
 
-    const underBustCut = makeBox(1.48, 0.12, 0.34, skinCreviceMat, 'skin', 0.09, 0.71, 'upperTorso');
-    underBustCut.position.set(s * 0.88, 2.8, -1.16);
+    const underBustCut = makeBox(1.48, 0.12, 0.34, skinCreviceMat, 'skin', 0.09, 0.69, 'upperTorso');
+    underBustCut.position.set(s * 0.88, 2.38, -1.16);
     upperBody.add(underBustCut);
 
     // Iconic diagonal crimson muscle slits across upper chest / sternum!
     for (let k = 0; k < 3; k++) {
-      const slit = makeBox(0.92 - k * 0.12, 0.1, 0.14, muscleBrightMat, 'skin', 0.09, 0.78, 'upperTorso');
-      slit.position.set(s * (0.64 + k * 0.06), 4.1 - k * 0.22, -0.96);
+      const slit = makeBox(0.92 - k * 0.12, 0.1, 0.14, muscleBrightMat, 'skin', 0.09, 0.77, 'upperTorso');
+      slit.position.set(s * (0.64 + k * 0.06), 3.94 - k * 0.24, -0.96);
       slit.rotation.z = s * -0.22;
       upperBody.add(slit);
     }
@@ -611,149 +601,6 @@ export function createFemaleTitanRig(): TitanRig {
   const slitRightDoor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 1.88, 0.2)), skinMat);
   slitRightDoor.position.set(0.22, 0, 0.04);
   napeSlitGroup.add(slitRightDoor);
-
-  // ── Sleek Glossy Diamond Hardening & Full-Body Crystal Materials (T & Z!) ──
-  const hardCrystalMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#bae6fd',
-      emissive: '#0ea5e9',
-      emissiveIntensity: 0.3,
-      roughness: 0.04,
-      metalness: 0.56,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      reflectivity: 1.0,
-      transparent: true,
-      opacity: 0.92,
-    })
-  );
-  const hardCrystalBrightMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#f0f9ff',
-      emissive: '#38bdf8',
-      emissiveIntensity: 0.44,
-      roughness: 0.03,
-      metalness: 0.62,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      reflectivity: 1.0,
-      transparent: true,
-      opacity: 0.94,
-    })
-  );
-  const diamondSkinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#bae6fd',
-      emissive: '#0284c7',
-      emissiveIntensity: 0.22,
-      roughness: 0.05,
-      metalness: 0.58,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      reflectivity: 1.0,
-      transparent: true,
-      opacity: 0.9,
-    })
-  );
-  const diamondMuscleMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#7dd3fc',
-      emissive: '#0369a1',
-      emissiveIntensity: 0.28,
-      roughness: 0.06,
-      metalness: 0.54,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      reflectivity: 1.0,
-      transparent: true,
-      opacity: 0.92,
-    })
-  );
-  const diamondBoneMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#e0f2fe',
-      emissive: '#38bdf8',
-      emissiveIntensity: 0.36,
-      roughness: 0.04,
-      metalness: 0.65,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      reflectivity: 1.0,
-    })
-  );
-  const diamondWaveFrontMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: '#f0f9ff',
-      emissive: '#7dd3fc',
-      emissiveIntensity: 1.45,
-      roughness: 0.02,
-      metalness: 0.45,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      reflectivity: 1.0,
-    })
-  );
-
-  // Smooth diamond spine armor plate sealing the Female Titan nape (T ability)
-  const napeHardGroup = new THREE.Group();
-  napeHardGroup.position.set(0, 4.25, 0.98);
-  napeHardGroup.visible = false;
-  upperBody.add(napeHardGroup);
-  const napeOuterPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.36, 2.16, 0.3)), hardCrystalMat);
-  const napeInnerCore = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.98, 1.82, 0.38)), hardCrystalBrightMat);
-  napeInnerCore.position.set(0, 0, 0.04);
-  napeHardGroup.add(napeOuterPlate, napeInnerCore);
-
-  // Expanding diamond crest radiating from chest center when Z crystal freeze begins
-  const chestCrystalBurst = new THREE.Group();
-  chestCrystalBurst.position.set(0, 2.75, -0.96);
-  chestCrystalBurst.visible = false;
-  upperBody.add(chestCrystalBurst);
-  const chestCoreOcta = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.64, 0)), diamondWaveFrontMat);
-  chestCoreOcta.scale.set(1.25, 1.2, 0.4);
-  chestCrystalBurst.add(chestCoreOcta);
-  const chestPlateRing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.9, 1.42, 0.14)), hardCrystalBrightMat);
-  chestCrystalBurst.add(chestPlateRing);
-
-  // Spiderweb fracture lines spread across torso/shoulders/back during 60s crystal shatter collapse!
-  const crystalCrackDarkMat = trackMat(
-    new THREE.MeshBasicMaterial({ color: '#03253a', transparent: true, opacity: 0.92 })
-  );
-  const crystalCrackEdgeMat = trackMat(
-    new THREE.MeshBasicMaterial({ color: '#e0f2fe', transparent: true, opacity: 0.85 })
-  );
-  const crackLinesGroup = new THREE.Group();
-  crackLinesGroup.visible = false;
-  upperBody.add(crackLinesGroup);
-  const crackSpecs = [
-    { x: -0.58, y: 2.95, z: -1.04, h: 2.1, rz: 0.48, w: 0.08 },
-    { x: 0.52, y: 2.75, z: -1.06, h: 2.3, rz: -0.56, w: 0.085 },
-    { x: 0.06, y: 2.25, z: -1.02, h: 1.75, rz: 0.16, w: 0.07 },
-    { x: -1.12, y: 3.45, z: -0.96, h: 1.4, rz: 0.92, w: 0.065 },
-    { x: 1.18, y: 3.3, z: -0.96, h: 1.5, rz: -0.82, w: 0.065 },
-    { x: -0.4, y: 2.9, z: 1.06, h: 2.2, rz: -0.42, w: 0.08 },
-    { x: 0.65, y: 3.05, z: 1.04, h: 1.95, rz: 0.62, w: 0.075 },
-    { x: 0.05, y: 1.45, z: -0.88, h: 1.45, rz: -0.32, w: 0.07 },
-    { x: -0.78, y: 1.5, z: 0.84, h: 1.35, rz: 0.54, w: 0.065 },
-    { x: 0.86, y: 1.55, z: 0.84, h: 1.45, rz: -0.48, w: 0.065 },
-  ];
-  for (let i = 0; i < crackSpecs.length; i++) {
-    const cs = crackSpecs[i];
-    const bar = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(cs.w, cs.h, 0.08)),
-      i % 3 === 0 ? crystalCrackEdgeMat : crystalCrackDarkMat
-    );
-    bar.position.set(cs.x, cs.y, cs.z);
-    bar.rotation.z = cs.rz;
-    crackLinesGroup.add(bar);
-    const branch = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(cs.w * 0.65, cs.h * 0.45, 0.07)),
-      crystalCrackEdgeMat
-    );
-    branch.position.set(cs.x + (i % 2 === 0 ? 0.22 : -0.22), cs.y + 0.18, cs.z + (cs.z < 0 ? -0.02 : 0.02));
-    branch.rotation.z = cs.rz + (i % 2 === 0 ? 0.9 : -0.85);
-    crackLinesGroup.add(branch);
-  }
 
   // Inside Person fiery crimson cocoon backdrop
   const insideCocoon = new THREE.Group();
@@ -862,64 +709,6 @@ export function createFemaleTitanRig(): TitanRig {
   const mouthCavity = makeBox(1.28, 0.44, 0.98, mouthCavityMat, 'skin', 0.4, 0.88, 'head');
   mouthCavity.position.set(0, 0.34, -0.36);
   headGroup.add(mouthCavity);
-
-  // Ripped-cheek / unhinged-jaw muscle tear overlays (hidden during idle & normal roar; peel open during eating & torn-jaw roar!)
-  interface CheekTearRig {
-    side: -1 | 1;
-    group: THREE.Group;
-    rawMuscle: THREE.Mesh;
-    bloodRim: THREE.Mesh;
-    flapUpper: THREE.Mesh;
-    flapLower: THREE.Mesh;
-    strands: THREE.Mesh[];
-  }
-  const cheekTearRigs: CheekTearRig[] = [];
-  for (const s of [-1, 1] as const) {
-    const tearGroup = new THREE.Group();
-    tearGroup.position.set(s * 0.88, 0.44, -0.52);
-    tearGroup.visible = false;
-    headGroup.add(tearGroup);
-
-    // Raw torn red cheek muscle backing exposed deep inside the ripped corner
-    const rawMuscleGeo = new THREE.BoxGeometry(0.18, 0.54, 0.72);
-    geometries.push(rawMuscleGeo);
-    const rawMuscle = new THREE.Mesh(rawMuscleGeo, muscleMat);
-    rawMuscle.position.set(s * -0.06, -0.08, 0.08);
-    tearGroup.add(rawMuscle);
-
-    // Wet glistening dark-blood ripped border along the split
-    const bloodRimGeo = new THREE.BoxGeometry(0.14, 0.16, 0.78);
-    geometries.push(bloodRimGeo);
-    const bloodRim = new THREE.Mesh(bloodRimGeo, stumpBloodMat);
-    bloodRim.position.set(s * 0.03, 0.12, 0.02);
-    tearGroup.add(bloodRim);
-
-    // Peeling skin flaps (upper & lower cheek edges ripping outward/backward!)
-    const flapUpperGeo = new THREE.BoxGeometry(0.11, 0.22, 0.58);
-    geometries.push(flapUpperGeo);
-    const flapUpper = new THREE.Mesh(flapUpperGeo, skinMat);
-    flapUpper.position.set(s * 0.09, 0.16, -0.02);
-    tearGroup.add(flapUpper);
-
-    const flapLowerGeo = new THREE.BoxGeometry(0.11, 0.24, 0.56);
-    geometries.push(flapLowerGeo);
-    const flapLower = new THREE.Mesh(flapLowerGeo, skinShadowMat);
-    flapLower.position.set(s * 0.11, -0.22, 0.04);
-    tearGroup.add(flapLower);
-
-    // Stretched bloody muscle/tendon fibers bridging upper cheek to dropped lower jaw
-    const strands: THREE.Mesh[] = [];
-    for (let st = 0; st < 3; st++) {
-      const sGeo = new THREE.BoxGeometry(0.055, 0.56, 0.065);
-      geometries.push(sGeo);
-      const strand = new THREE.Mesh(sGeo, st === 1 ? stumpBloodMat : muscleBrightMat);
-      strand.position.set(s * 0.04, -0.14, -0.2 + st * 0.18);
-      tearGroup.add(strand);
-      strands.push(strand);
-    }
-
-    cheekTearRigs.push({ side: s, group: tearGroup, rawMuscle, bloodRim, flapUpper, flapLower, strands });
-  }
 
   const upperTeethBar = makeBox(1.08, 0.12, 0.12, teethMat, 'skin', 0.41, 0.89, 'head');
   upperTeethBar.position.set(0, 0.45, -0.84);
@@ -1211,37 +1000,7 @@ export function createFemaleTitanRig(): TitanRig {
     handSocket.position.set(0, -3.14, -0.16);
     elbow.add(handSocket);
 
-    // Diamond-plated hardening wrapping fist + wrist->forearm upward (Female T!)
-    const handHardGroup = new THREE.Group();
-    handHardGroup.position.set(0, -2.9, -0.04);
-    handHardGroup.visible = false;
-    const hPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.22, 1.16, 1.28)), hardCrystalMat);
-    const hKnuck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.72, 1.16)), hardCrystalBrightMat);
-    hKnuck.position.set(side * 0.56, -0.06, 0);
-    handHardGroup.add(hPlate, hKnuck);
-    elbow.add(handHardGroup);
-
-    const forearmHardGroup = new THREE.Group();
-    forearmHardGroup.position.set(0, -2.48, 0);
-    forearmHardGroup.visible = false;
-    const faPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.2, 2.58, 1.22)), hardCrystalMat);
-    faPlate.position.set(0, 1.26, 0);
-    const faFacet = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.26, 2.24, 0.72)), hardCrystalBrightMat);
-    faFacet.position.set(side * 0.56, 1.24, -0.04);
-    forearmHardGroup.add(faPlate, faFacet);
-    elbow.add(forearmHardGroup);
-
-    return {
-      shoulder,
-      elbow,
-      upperArmSocket,
-      lowerArmSocket,
-      handSocket,
-      elbowStump,
-      wristStump,
-      handHardGroup,
-      forearmHardGroup,
-    };
+    return { shoulder, elbow, upperArmSocket, lowerArmSocket, handSocket, elbowStump, wristStump };
   };
 
   const leftArm = buildArm(-1);
@@ -1341,39 +1100,7 @@ export function createFemaleTitanRig(): TitanRig {
     footSocket.position.set(0, -3.72, -0.4);
     knee.add(footSocket);
 
-    // Diamond-plated hardening wrapping BOTH foot AND shin/lower leg upward (Female T special!)
-    const footHardGroup = new THREE.Group();
-    footHardGroup.position.set(0, -3.44, -0.38);
-    footHardGroup.visible = false;
-    const ftPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.38, 0.84, 2.54)), hardCrystalMat);
-    const ftToe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.42, 0.52, 0.58)), hardCrystalBrightMat);
-    ftToe.position.set(0, -0.08, -1.08);
-    footHardGroup.add(ftPlate, ftToe);
-    knee.add(footHardGroup);
-
-    const shinHardGroup = new THREE.Group();
-    shinHardGroup.position.set(0, -3.1, 0);
-    shinHardGroup.visible = false;
-    const shPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.42, 3.24, 1.5)), hardCrystalMat);
-    shPlate.position.set(0, 1.6, 0);
-    const shCrest = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.68, 2.98, 0.32)), hardCrystalBrightMat);
-    shCrest.position.set(0, 1.54, -0.74);
-    const shKnee = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.16, 0.86, 0.42)), hardCrystalBrightMat);
-    shKnee.position.set(0, 2.92, -0.76);
-    shinHardGroup.add(shPlate, shCrest, shKnee);
-    knee.add(shinHardGroup);
-
-    return {
-      hip,
-      knee,
-      upperLegSocket,
-      lowerLegSocket,
-      footSocket,
-      kneeStump,
-      ankleStump,
-      footHardGroup,
-      shinHardGroup,
-    };
+    return { hip, knee, upperLegSocket, lowerLegSocket, footSocket, kneeStump, ankleStump };
   };
 
   const leftLeg = buildLeg(-1);
@@ -1398,17 +1125,15 @@ export function createFemaleTitanRig(): TitanRig {
   };
 
   let runCycle = 0;
-  let lastStepHalf = 0;
+  let lastStepHalf = -1;
 
   // Smoothed pose channels matching Attack Titan heavy realistic motion & death collapse
   let smPoseInit = false;
   let smBodyY = 0;
   let smBodyRotX = 0;
-  let smBodyRotY = 0;
   let smBodyRotZ = 0;
   let smTorsoX = 0;
   let smTorsoY = 0;
-  let smTorsoZ = 0;
   let smLShX = 0;
   let smRShX = 0;
   let smLShZ = 0;
@@ -1423,54 +1148,8 @@ export function createFemaleTitanRig(): TitanRig {
   let smRKneeX = 0;
   let smHeadX = 0;
   let smHeadY = 0;
-  let smHeadZ = 0;
   let smJawX = 0;
-  let smJawTear = 0;
   let smHairBackX = 0;
-  let wasCrystalFrozen = false;
-
-  // Reusable math scratch objects for quaternion Muay Thai roundhouse kick solver (zero per-frame allocs)
-  const _mtInvBodyQ = new THREE.Quaternion();
-  const _mtTargetQ = new THREE.Quaternion();
-  const _mtRestQ = new THREE.Quaternion();
-  const _mtMat = new THREE.Matrix4();
-  const _mtThighW = new THREE.Vector3();
-  const _mtBackW = new THREE.Vector3();
-  const _mtThighL = new THREE.Vector3();
-  const _mtBackL = new THREE.Vector3();
-  const _mtX = new THREE.Vector3();
-  const _mtY = new THREE.Vector3();
-  const _mtZ = new THREE.Vector3();
-  const _mtEul = new THREE.Euler(0, 0, 0, 'XYZ');
-  const setLimbDirQuat = (
-    hipObj: THREE.Object3D,
-    invBodyQ: THREE.Quaternion,
-    worldDir: THREE.Vector3,
-    worldBackDir: THREE.Vector3,
-    blend: number,
-    restX: number,
-    restZ: number
-  ) => {
-    _mtThighL.copy(worldDir).applyQuaternion(invBodyQ).normalize();
-    _mtBackL.copy(worldBackDir).applyQuaternion(invBodyQ);
-    _mtY.copy(_mtThighL).negate().normalize(); // local -Y points down the leg
-    _mtZ.copy(_mtBackL).addScaledVector(_mtY, -_mtBackL.dot(_mtY));
-    if (_mtZ.lengthSq() < 1e-5) {
-      _mtZ.set(0, 0, 1).addScaledVector(_mtY, -_mtY.z);
-      if (_mtZ.lengthSq() < 1e-5) _mtZ.set(1, 0, 0);
-    }
-    _mtZ.normalize();
-    _mtX.crossVectors(_mtY, _mtZ).normalize();
-    _mtMat.makeBasis(_mtX, _mtY, _mtZ);
-    _mtTargetQ.setFromRotationMatrix(_mtMat);
-    if (blend >= 0.999) {
-      hipObj.quaternion.copy(_mtTargetQ);
-    } else {
-      _mtEul.set(restX, 0, restZ, 'XYZ');
-      _mtRestQ.setFromEuler(_mtEul);
-      hipObj.quaternion.copy(_mtRestQ).slerp(_mtTargetQ, THREE.MathUtils.clamp(blend, 0, 1));
-    }
-  };
 
   const isPartVisible = (part: TitanPartKey, states?: Partial<Record<TitanPartKey, PartState>>) => {
     if (!states) return true;
@@ -1555,30 +1234,32 @@ export function createFemaleTitanRig(): TitanRig {
       }
 
       // Smooth top-down organic death decomposition matching Attack Titan:
-      // Stage 1 (0..1 decomp): skin melts smoothly to zero -> muscle melts to zero -> pure white skeleton left!
-      // Stage 2 (0..1 bDecay): bone skeleton shrinks & crumbles smoothly to ash!
-      let s = formScale * regenScale;
-      let partVisible = partVis && formVis;
-      if (partVisible && decomp > 0.001) {
-        const heightLag = (1 - it.heightNorm) * 0.48;
+      // Stage 1 (0..1 decomp): skin melts off -> crimson muscle melts off -> pure white skeleton left!
+      // Stage 2 (0..1 bDecay): bone skeleton crumbles to ash & vanishes!
+      let decVis = true;
+      let decScale = 1;
+      if (decomp > 0.001) {
+        const topBias = (1 - it.heightNorm) * 0.2;
         if (it.layer === 'skin') {
-          const melt = smoothRange(decomp, heightLag, heightLag + 0.34);
-          s *= 1 - melt;
+          const t = smoothRange(decomp, 0.08 + topBias, 0.56 + topBias);
+          decVis = t < 0.98;
+          decScale = 1 - t * 0.14;
         } else if (it.layer === 'muscle') {
-          const melt = smoothRange(decomp, heightLag + 0.18, heightLag + 0.5);
-          s *= 1 - melt;
+          const t = smoothRange(decomp, 0.42 + topBias, 0.92 + topBias * 0.35);
+          decVis = t < 0.98;
+          decScale = 1 - t * 0.16;
         }
       }
-      if (partVisible && bDecay > 0.001 && it.layer === 'bone') {
-        const heightLag = (1 - it.heightNorm) * 0.45;
-        const decay = smoothRange(bDecay, heightLag, heightLag + 0.52);
-        s *= 1 - decay;
+      if (bDecay > 0.001 && it.layer === 'bone') {
+        const topBias = (1 - it.heightNorm) * 0.26;
+        const t = smoothRange(bDecay, 0.08 + topBias, 0.98);
+        decVis = t < 0.96;
+        decScale = 1 - t * 0.22;
       }
 
-      if (!partVisible || s <= 0.015) {
-        it.obj.visible = false;
-      } else {
-        it.obj.visible = true;
+      it.obj.visible = partVis && formVis && decVis;
+      if (it.obj.visible) {
+        const s = formScale * regenScale * decScale;
         if (s < 0.999) {
           it.obj.scale.set(it.baseScale.x * s, it.baseScale.y * s, it.baseScale.z * s);
         } else {
@@ -1629,102 +1310,6 @@ export function createFemaleTitanRig(): TitanRig {
     const boneFallRaw = THREE.MathUtils.clamp((decomp - 0.78) / 0.22 + bDecay * 1.45, 0, 1);
     const fall = standHold ? 0 : decomp >= 0.78 || bDecay > 0 ? easeOutCubic(boneFallRaw) : 0;
 
-    const applyHardeningAndCrystalFX = () => {
-      const hProg = THREE.MathUtils.clamp(p.hardeningProgress ?? (p.hardened ? 1 : 0), 0, 1);
-      const showHard = hProg > 0.01 && !p.insideView && decomp < 0.45;
-      const limbGrow = easeOutCubic(smoothRange(hProg, 0.05, 0.46));
-      const upperGrow = easeOutCubic(smoothRange(hProg, 0.34, 0.84));
-      const napeGrow = easeOutCubic(smoothRange(hProg, 0.56, 1.0));
-
-      leftArm.handHardGroup.visible = showHard && limbGrow > 0.02 && hasHandL;
-      if (leftArm.handHardGroup.visible) leftArm.handHardGroup.scale.set(THREE.MathUtils.lerp(0.65, 1, limbGrow), THREE.MathUtils.lerp(0.15, 1, limbGrow), THREE.MathUtils.lerp(0.65, 1, limbGrow));
-      leftArm.forearmHardGroup.visible = showHard && upperGrow > 0.02 && hasLowerL;
-      if (leftArm.forearmHardGroup.visible) leftArm.forearmHardGroup.scale.set(THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)), Math.max(0.02, upperGrow), THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)));
-
-      rightArm.handHardGroup.visible = showHard && limbGrow > 0.02 && hasHandR;
-      if (rightArm.handHardGroup.visible) rightArm.handHardGroup.scale.set(THREE.MathUtils.lerp(0.65, 1, limbGrow), THREE.MathUtils.lerp(0.15, 1, limbGrow), THREE.MathUtils.lerp(0.65, 1, limbGrow));
-      rightArm.forearmHardGroup.visible = showHard && upperGrow > 0.02 && hasLowerR;
-      if (rightArm.forearmHardGroup.visible) rightArm.forearmHardGroup.scale.set(THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)), Math.max(0.02, upperGrow), THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)));
-
-      leftLeg.footHardGroup.visible = showHard && limbGrow > 0.02 && hasFootL;
-      if (leftLeg.footHardGroup.visible) leftLeg.footHardGroup.scale.set(THREE.MathUtils.lerp(0.65, 1, limbGrow), THREE.MathUtils.lerp(0.18, 1, limbGrow), THREE.MathUtils.lerp(0.65, 1, limbGrow));
-      leftLeg.shinHardGroup.visible = showHard && upperGrow > 0.02 && hasLowerLegL;
-      if (leftLeg.shinHardGroup.visible) leftLeg.shinHardGroup.scale.set(THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)), Math.max(0.02, upperGrow), THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)));
-
-      rightLeg.footHardGroup.visible = showHard && limbGrow > 0.02 && hasFootR;
-      if (rightLeg.footHardGroup.visible) rightLeg.footHardGroup.scale.set(THREE.MathUtils.lerp(0.65, 1, limbGrow), THREE.MathUtils.lerp(0.18, 1, limbGrow), THREE.MathUtils.lerp(0.65, 1, limbGrow));
-      rightLeg.shinHardGroup.visible = showHard && upperGrow > 0.02 && hasLowerLegR;
-      if (rightLeg.shinHardGroup.visible) rightLeg.shinHardGroup.scale.set(THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)), Math.max(0.02, upperGrow), THREE.MathUtils.lerp(0.84, 1, Math.min(1, upperGrow * 1.4)));
-
-      napeHardGroup.visible = showHard && napeGrow > 0.02;
-      if (napeHardGroup.visible) {
-        napeHardGroup.scale.set(THREE.MathUtils.lerp(0.42, 1, napeGrow), THREE.MathUtils.lerp(0.12, 1, napeGrow), THREE.MathUtils.lerp(0.5, 1, napeGrow));
-      }
-
-      // Full-Body Crystal Freeze Statue (Z): exact Attack Titan smooth outward diamond wave, pulse & crack collapse!
-      const cFreeze = THREE.MathUtils.clamp(p.crystalFreeze ?? 0, 0, 1);
-      const cCrack = THREE.MathUtils.clamp(p.crystalCrack ?? 0, 0, 1);
-      chestCrystalBurst.visible = cFreeze > 0.01 && cFreeze < 0.78 && cCrack < 0.1;
-      if (chestCrystalBurst.visible) {
-        const pulse = Math.sin(Math.min(1, cFreeze / 0.65) * Math.PI);
-        const bScale = 0.25 + pulse * 1.45;
-        chestCrystalBurst.scale.set(bScale * 1.05, bScale, 0.35 + pulse * 0.6);
-        chestCrystalBurst.rotation.z = p.time * 0.9;
-      }
-      crackLinesGroup.visible = cCrack > 0.02;
-      if (crackLinesGroup.visible) {
-        const crScale = THREE.MathUtils.lerp(0.55, 1.18, Math.min(1, cCrack * 1.8));
-        crackLinesGroup.scale.set(crScale, crScale, 1 + cCrack * 0.12);
-      }
-      if (cFreeze > 0.005) {
-        wasCrystalFrozen = true;
-        const frontWidth = cFreeze < 0.985 ? 0.085 : 0;
-        for (let i = 0; i < layers.length; i++) {
-          const item = layers[i];
-          const m = item.obj as THREE.Mesh;
-          if (!m.isMesh || !item.origMat) continue;
-          if (item.distFromChest <= cFreeze) {
-            if (frontWidth > 0 && cFreeze - item.distFromChest < frontWidth) {
-              m.material = diamondWaveFrontMat;
-            } else {
-              m.material =
-                item.layer === 'bone' ? diamondBoneMat : item.layer === 'muscle' ? diamondMuscleMat : diamondSkinMat;
-            }
-          } else {
-            m.material = item.origMat;
-          }
-        }
-        diamondSkinMat.emissiveIntensity = 0.22 + (cFreeze < 0.99 ? 0.18 : 0.04) - cCrack * 0.14;
-        diamondMuscleMat.emissiveIntensity = 0.28 + (cFreeze < 0.99 ? 0.18 : 0.05) - cCrack * 0.14;
-        if (cCrack > 0.02) {
-          const shakeAmp = cCrack < 0.3 ? cCrack * 0.72 : 0.24 * (1 - cCrack * 0.35);
-          body.position.x = Math.sin(p.time * 54) * shakeAmp;
-          body.position.z = Math.cos(p.time * 41) * shakeAmp * 0.65;
-          if (cCrack > 0.28) {
-            const dropT = (cCrack - 0.28) / 0.72;
-            body.position.y -= dropT * dropT * 5.2 * SCALE;
-          }
-        }
-        if (cCrack > 0.24) {
-          const dropFrac = (cCrack - 0.24) / 0.76;
-          for (let i = 0; i < layers.length; i++) {
-            const item = layers[i];
-            const jitter = ((i * 37) % 11) * 0.015;
-            if (item.heightNorm + jitter > 1.08 - dropFrac * 1.24) item.obj.visible = false;
-          }
-        }
-      } else if (wasCrystalFrozen) {
-        wasCrystalFrozen = false;
-        body.position.x = 0;
-        body.position.z = 0;
-        for (let i = 0; i < layers.length; i++) {
-          const item = layers[i];
-          const m = item.obj as THREE.Mesh;
-          if (m.isMesh && item.origMat) m.material = item.origMat;
-        }
-      }
-    };
-
     if (exploded) {
       // Catastrophic slam: matches Attack Titan forward prone collapse (-Z forward!)
       const flatY = THREE.MathUtils.lerp(-7.15, -7.32, fall);
@@ -1739,7 +1324,6 @@ export function createFemaleTitanRig(): TitanRig {
       leftArm.elbow.rotation.set(0.35, 0, 0);
       rightArm.elbow.rotation.set(0.28, 0, 0);
       hairBackGroup.rotation.set(-0.05, 0, 0);
-      applyHardeningAndCrystalFX();
       return { footstepSide: null };
     }
 
@@ -1754,16 +1338,16 @@ export function createFemaleTitanRig(): TitanRig {
       runCycle += dt * rate;
       if (!crawling) {
         const cosP = Math.cos(runCycle);
-        if (lastStepHalf !== 0) {
+        if (lastStepHalf !== -1) {
           if (cosP < 0 && lastStepHalf >= 0) footstepSide = 'left';
           else if (cosP >= 0 && lastStepHalf < 0) footstepSide = 'right';
         }
         lastStepHalf = cosP >= 0 ? 1 : -1;
       } else {
-        lastStepHalf = 0;
+        lastStepHalf = -1;
       }
     } else {
-      lastStepHalf = 0;
+      lastStepHalf = -1;
     }
 
     if (crawling) {
@@ -1788,7 +1372,6 @@ export function createFemaleTitanRig(): TitanRig {
       rightLeg.hip.rotation.set(0.12, 0, 0);
       leftLeg.knee.rotation.set(-0.15, 0, 0);
       rightLeg.knee.rotation.set(-0.15, 0, 0);
-      applyHardeningAndCrystalFX();
       return { footstepSide: null };
     }
 
@@ -1908,458 +1491,20 @@ export function createFemaleTitanRig(): TitanRig {
       rElbowX = 0.24;
     }
 
-    // ── Full Combat / Grab / High Neck Kick / Leg-Caught Spin Animation System ──
-    const combatMode = p.combatMode ?? 'grab';
-    const blocking = Boolean(p.blocking) && combatMode === 'combat';
-    const attackAction = p.attackAction ?? 'none';
-    const ap = THREE.MathUtils.clamp(p.attackProgress ?? 0, 0, 1);
-    const holdingSide = p.holdingSide ?? 'none';
-    const holdGripActive = Boolean(p.holdGripActive);
-    const activeStance =
-      kneel < 0.1 && roar < 0.1 && !airborne && !freeFall && buckle < 0.1 && trip < 0.1 && fall < 0.05;
-
-    const isKickL = attackAction === 'kickL';
-    const isKickR = attackAction === 'kickR';
-    const isHighKick = attackAction === 'highKick';
-    const isLegCaught = attackAction === 'legCaught';
-    const isPunchAction = attackAction === 'punchR' || attackAction === 'punchL';
-    const isGrabAction = attackAction === 'grabL' || attackAction === 'grabR' || attackAction === 'grab';
-
-    const kickWind = (isKickL || isKickR) ? (ap < 0.28 ? easeOutCubic(ap / 0.28) : ap < 0.4 ? 1 - (ap - 0.28) / 0.12 : 0) : 0;
-    const kickSnap = (isKickL || isKickR) ? (ap < 0.28 ? 0 : ap < 0.46 ? easeOutCubic((ap - 0.28) / 0.18) : Math.max(0, 1 - (ap - 0.46) / 0.54)) : 0;
-    const grabReach = isGrabAction
-      ? ap < 0.38
-        ? easeOutCubic(ap / 0.38)
-        : ap < 0.62
-          ? 1
-          : Math.max(0, 1 - easeOutCubic((ap - 0.62) / 0.38))
-      : 0;
-    const throwWind = (attackAction === 'throwL' || attackAction === 'throwR') ? (ap < 0.36 ? easeOutCubic(ap / 0.36) : Math.max(0, 1 - (ap - 0.36) / 0.16)) : 0;
-    const throwWhip = (attackAction === 'throwL' || attackAction === 'throwR') ? (ap < 0.36 ? 0 : ap < 0.56 ? easeOutCubic((ap - 0.36) / 0.2) : Math.max(0, 1 - (ap - 0.56) / 0.44)) : 0;
-    const eatLift = (attackAction === 'eatL' || attackAction === 'eatR') ? (ap < 0.4 ? easeOutCubic(ap / 0.4) : ap < 0.72 ? 1 : Math.max(0, 1 - (ap - 0.72) / 0.28)) : 0;
-
-    // Legs override for kick / grab crouch / high neck kick / caught leg!
-    let effLHipX = targetLHipX;
-    let effRHipX = targetRHipX;
-    let effLKneeX = targetLKneeX;
-    let effRKneeX = targetRKneeX;
-    let effLHipZ = targetLHipZ;
-    let effRHipZ = targetRHipZ;
-    let effTorsoX = targetTorsoX;
-    let effTorsoY = targetTorsoY;
-    let effTorsoZ = 0;
-    let effBodyY = targetBodyY;
-    let effBodyRotX = targetBodyRotX;
-    let effBodyRotY = 0;
-    let effBodyRotZ = targetBodyRotZ;
-    let kickHeadYawOffset = 0;
-    let kickHeadRollOffset = 0;
-    let mtKickBlend = 0;
-    let mtStandBlend = 0;
-    let mtKickKneeX = 0;
-    let mtStandKneeX = 0;
-
-    if (grabReach > 0 && kneel < 0.1 && !airborne) {
-      effBodyY = THREE.MathUtils.lerp(effBodyY, -4.05 * SCALE, grabReach);
-      effTorsoX -= grabReach * 0.76;
-      if (attackAction === 'grabR') {
-        effLHipX = THREE.MathUtils.lerp(effLHipX, 1.15, grabReach);
-        effLKneeX = THREE.MathUtils.lerp(effLKneeX, -1.88, grabReach);
-        effRHipX = THREE.MathUtils.lerp(effRHipX, 0.5, grabReach);
-        effRKneeX = THREE.MathUtils.lerp(effRKneeX, -1.35, grabReach);
-      } else {
-        effRHipX = THREE.MathUtils.lerp(effRHipX, 1.15, grabReach);
-        effRKneeX = THREE.MathUtils.lerp(effRKneeX, -1.88, grabReach);
-        effLHipX = THREE.MathUtils.lerp(effLHipX, 0.5, grabReach);
-        effLKneeX = THREE.MathUtils.lerp(effLKneeX, -1.35, grabReach);
-      }
-    }
-    if (isKickL) {
-      effLHipX = THREE.MathUtils.lerp(effLHipX, -0.58, kickWind);
-      effLKneeX = THREE.MathUtils.lerp(effLKneeX, -1.25, kickWind);
-      effLHipX = THREE.MathUtils.lerp(effLHipX, 1.62, kickSnap);
-      effLKneeX = THREE.MathUtils.lerp(effLKneeX, -0.02, kickSnap);
-      effRHipX = THREE.MathUtils.lerp(effRHipX, -0.28, kickSnap);
-      effTorsoX += kickSnap * 0.34 - kickWind * 0.12;
-      effTorsoY += kickWind * 0.16 - kickSnap * 0.32;
-    } else if (isKickR) {
-      effRHipX = THREE.MathUtils.lerp(effRHipX, -0.58, kickWind);
-      effRKneeX = THREE.MathUtils.lerp(effRKneeX, -1.25, kickWind);
-      effRHipX = THREE.MathUtils.lerp(effRHipX, 1.62, kickSnap);
-      effRKneeX = THREE.MathUtils.lerp(effRKneeX, -0.02, kickSnap);
-      effLHipX = THREE.MathUtils.lerp(effLHipX, -0.28, kickSnap);
-      effTorsoX += kickSnap * 0.34 - kickWind * 0.12;
-      effTorsoY += kickSnap * 0.32 - kickWind * 0.16;
-    } else if (isHighKick) {
-      // Authentic 5-phase Muay Thai Right Roundhouse Kick (Te Kaa / Neck High Kick):
-      // 0.00..0.20: Step out left, load knees, tight Muay Thai jaw guard
-      // 0.20..0.42: Pivot on ball of left foot, swing right leg wide OUT-right with horizontal trailing shin
-      // 0.42..0.58: Full hip turnover (~95°), whip shin lightning-straight high to neck height + chop right arm back
-      // 0.58..0.74: Slice follow-through across target's neck with diagonal left torso counterbalance
-      // 0.74..1.00: Recoil bend & smooth athletic untwist back to stance
-      const easeInOut = (t: number) => t * t * (3 - 2 * t);
-      const tIn = easeOutCubic(THREE.MathUtils.clamp(ap / 0.16, 0, 1));
-      const tOut = ap > 0.76 ? Math.max(0, 1 - easeInOut((ap - 0.76) / 0.24)) : 1.0;
-      const env = Math.min(tIn, tOut);
-      mtKickBlend = env;
-      mtStandBlend = env;
-
-      // Keyframe helper over ap in [0..1]
-      const sample = (pts: ReadonlyArray<[number, number]>) => {
-        if (ap <= pts[0][0]) return pts[0][1];
-        for (let i = 0; i < pts.length - 1; i++) {
-          const [t0, v0] = pts[i];
-          const [t1, v1] = pts[i + 1];
-          if (ap <= t1) {
-            const u = easeInOut((ap - t0) / Math.max(0.0001, t1 - t0));
-            return THREE.MathUtils.lerp(v0, v1, u);
-          }
-        }
-        return pts[pts.length - 1][1];
-      };
-
-      // Body yaw pivots LEFT (positive Y drives RIGHT hip straight FORWARD toward target -Z!)
-      effBodyRotY = sample([
-        [0.0, 0.0],
-        [0.18, 0.32],
-        [0.36, 0.96],
-        [0.54, 1.48],
-        [0.64, 1.62],
-        [0.76, 1.68],
-        [1.0, 0.0],
-      ]);
-      // POSITIVE Z tilts right hip UP and leans upper body AWAY to her LEFT (-X)!
-      effBodyRotZ = sample([
-        [0.0, 0.0],
-        [0.18, 0.04],
-        [0.36, 0.18],
-        [0.56, 0.26],
-        [0.74, 0.24],
-        [1.0, 0.0],
-      ]);
-      effBodyRotX = sample([
-        [0.0, 0.0],
-        [0.2, -0.05],
-        [0.56, 0.04],
-        [0.74, 0.02],
-        [1.0, 0.0],
-      ]);
-
-      // Exact ground-lock on standing left hip so left foot NEVER sinks or floats!
-      const crouchDip = sample([
-        [0.0, 0.0],
-        [0.18, -0.34],
-        [0.38, -0.14],
-        [0.58, 0.12],
-        [0.76, 0.08],
-        [1.0, 0.0],
-      ]);
-      effBodyY = (7.1 * (1 - Math.cos(effBodyRotZ)) + 1.04 * Math.sin(effBodyRotZ) + crouchDip) * SCALE;
-
-      // Exact world-space kicking thigh direction (sweeps WIDE right -> HIGH straight across neck!)
-      _mtThighW.set(
-        sample([
-          [0.0, 0.08],
-          [0.18, 0.46],
-          [0.36, 0.94],
-          [0.50, 0.56],
-          [0.60, 0.04],
-          [0.74, -0.44],
-          [0.86, 0.28],
-          [1.0, 0.06],
-        ]),
-        sample([
-          [0.0, -0.99],
-          [0.18, -0.76],
-          [0.36, 0.16],
-          [0.50, 0.42],
-          [0.60, 0.52],
-          [0.74, 0.44],
-          [0.86, -0.26],
-          [1.0, -0.99],
-        ]),
-        sample([
-          [0.0, -0.06],
-          [0.18, 0.45],
-          [0.36, -0.30],
-          [0.50, -0.72],
-          [0.60, -0.85],
-          [0.74, -0.78],
-          [0.86, -0.42],
-          [1.0, -0.04],
-        ])
-      ).normalize();
-
-      // Back-of-calf direction: trails HORIZONTALLY behind swing arc (true Muay Thai whip lag!)
-      _mtBackW.set(
-        sample([
-          [0.0, 0.0],
-          [0.18, 0.22],
-          [0.36, 0.28],
-          [0.52, 0.58],
-          [0.62, 0.46],
-          [0.76, 0.34],
-          [1.0, 0.0],
-        ]),
-        sample([
-          [0.0, 0.0],
-          [0.18, -0.18],
-          [0.36, -0.24],
-          [0.52, -0.68],
-          [0.62, -0.78],
-          [0.76, -0.72],
-          [1.0, 0.0],
-        ]),
-        sample([
-          [0.0, 1.0],
-          [0.18, 0.96],
-          [0.36, 0.93],
-          [0.52, 0.45],
-          [0.62, 0.42],
-          [0.76, 0.60],
-          [1.0, 1.0],
-        ])
-      ).normalize();
-
-      // Coiled horizontal knee bend during wide windup -> razor-straight snap at neck impact!
-      mtKickKneeX = sample([
-        [0.0, -0.08],
-        [0.18, -0.78],
-        [0.36, -1.26],
-        [0.48, -0.68],
-        [0.58, -0.03],
-        [0.74, -0.02],
-        [0.86, -0.72],
-        [1.0, -0.06],
-      ]);
-      // Standing left leg braced athletic spring (pivoted outward on ball of foot!)
-      mtStandKneeX = sample([
-        [0.0, -0.08],
-        [0.18, -0.32],
-        [0.38, -0.18],
-        [0.60, -0.04],
-        [0.76, -0.06],
-        [1.0, -0.06],
-      ]);
-
-      // Dramatic diagonal torso counterbalance leaning AWAY toward her left hip (+Z)!
-      effTorsoZ = sample([
-        [0.0, 0.0],
-        [0.18, 0.06],
-        [0.36, 0.28],
-        [0.56, 0.44],
-        [0.74, 0.40],
-        [1.0, 0.0],
-      ]);
-      effTorsoX = sample([
-        [0.0, 0.0],
-        [0.18, -0.12],
-        [0.36, 0.08],
-        [0.56, 0.14],
-        [0.74, 0.10],
-        [1.0, 0.0],
-      ]);
-      effTorsoY = sample([
-        [0.0, 0.0],
-        [0.18, -0.14],
-        [0.36, -0.18],
-        [0.56, 0.16],
-        [0.74, 0.12],
-        [1.0, 0.0],
-      ]);
-
-      // Keep head locked upright staring STRAIGHT forward at target (-Z) over her right shoulder!
-      kickHeadYawOffset = THREE.MathUtils.clamp(-(effBodyRotY + effTorsoY), -1.32, 1.32) * env;
-      kickHeadRollOffset = -(effBodyRotZ + effTorsoZ) * 0.72 * env;
-
-      // Iconic Muay Thai arms: RIGHT (kicking-side) arm chops HARD down-back; LEFT arm guards jaw & balances!
-      rShoulderX = sample([
-        [0.0, 1.52],
-        [0.18, 1.82],
-        [0.36, 0.28],
-        [0.56, -0.48],
-        [0.74, -0.58],
-        [1.0, 1.48],
-      ]);
-      rShoulderZ = sample([
-        [0.0, 0.24],
-        [0.18, 0.22],
-        [0.36, 0.92],
-        [0.56, 0.86],
-        [0.74, 0.72],
-        [1.0, 0.24],
-      ]);
-      rElbowX = sample([
-        [0.0, 1.65],
-        [0.18, 1.88],
-        [0.36, 0.88],
-        [0.56, 0.44],
-        [0.74, 0.36],
-        [1.0, 1.65],
-      ]);
-
-      lShoulderX = sample([
-        [0.0, 1.52],
-        [0.18, 1.84],
-        [0.36, 1.48],
-        [0.56, 1.18],
-        [0.74, 1.02],
-        [1.0, 1.48],
-      ]);
-      lShoulderZ = sample([
-        [0.0, -0.24],
-        [0.18, -0.20],
-        [0.36, -0.68],
-        [0.56, -0.96],
-        [0.74, -0.88],
-        [1.0, -0.24],
-      ]);
-      lElbowX = sample([
-        [0.0, 1.65],
-        [0.18, 1.92],
-        [0.36, 1.32],
-        [0.56, 0.82],
-        [0.74, 0.76],
-        [1.0, 1.65],
-      ]);
-    } else if (isLegCaught) {
-      // Leg caught by armored Titan -> spun sideways -> flung through air!
-      effRHipX = 1.65;
-      effRKneeX = -0.08;
-      effLHipX = -0.32;
-      effBodyRotX = ap < 0.65 ? -0.38 : -1.05;
-      effBodyRotZ = 0.45;
-      lShoulderZ = -1.25;
-      rShoulderZ = 1.25;
-      lElbowX = 0.4;
-      rElbowX = 0.4;
-    } else if (attackAction === 'pinnedDown' || attackAction === 'shoveOff') {
-      effBodyY = 1.05 * SCALE;
-      effBodyRotX = 1.52;
-      effLHipX = 0.14;
-      effRHipX = 0.14;
-      effLKneeX = -0.22;
-      effRKneeX = -0.22;
-    }
-
-    // Combat guard stance & blocking X-guard!
-    const useCombatGuard =
-      activeStance && combatMode === 'combat' && !isPunchAction && !isKickL && !isKickR && !isHighKick && !isLegCaught;
-    if (activeStance && blocking) {
-      lShoulderX = 1.92;
-      rShoulderX = 1.92;
-      lShoulderZ = 0.42;
-      rShoulderZ = -0.42;
-      lElbowX = 1.48;
-      rElbowX = 1.48;
-      effTorsoX -= 0.18;
-    } else if (useCombatGuard) {
-      const bob = Math.sin(p.time * 4.4) * 0.04;
-      lShoulderX = 1.28 + bob - sw * 0.16;
-      rShoulderX = 1.38 - bob + sw * 0.16;
-      lShoulderZ = -0.24;
-      rShoulderZ = 0.24;
-      lElbowX = 1.88;
-      rElbowX = 1.78;
-      effTorsoX -= 0.1;
-    }
-
-    // Carry held captive in clenched hand
-    if (holdingSide === 'left') {
-      lShoulderX = 0.94 - sw * 0.08;
-      lShoulderZ = -0.24;
-      lElbowX = 1.05;
-    } else if (holdingSide === 'right') {
-      rShoulderX = 0.94 + sw * 0.08;
-      rShoulderZ = 0.24;
-      rElbowX = 1.05;
-    }
-
-    // Explosive punches, grabs, throws & eats matching Attack Titan!
-    if (isPunchAction) {
-      const pCoil = ap < 0.28 ? easeOutCubic(ap / 0.28) : ap < 0.34 ? 1 - (ap - 0.28) / 0.06 : 0;
-      const pDrive = ap < 0.28 ? 0 : ap < 0.44 ? easeOutCubic((ap - 0.28) / 0.16) : ap < 0.66 ? 1 : Math.max(0, 1 - easeOutCubic((ap - 0.66) / 0.34));
-      const driveT = ap < 0.28 ? 0 : ap < 0.44 ? easeOutCubic((ap - 0.28) / 0.16) : 1;
-      const recT = ap < 0.66 ? 0 : easeOutCubic((ap - 0.66) / 0.34);
-      const atkShX = ap < 0.28 ? THREE.MathUtils.lerp(1.25, -0.58, pCoil) : ap < 0.44 ? THREE.MathUtils.lerp(-0.58, 1.66, driveT) : ap < 0.66 ? 1.66 : THREE.MathUtils.lerp(1.66, 1.25, recT);
-      const atkElbX = ap < 0.28 ? THREE.MathUtils.lerp(1.72, 1.85, pCoil) : ap < 0.44 ? THREE.MathUtils.lerp(1.85, 0.04, driveT) : ap < 0.66 ? 0.04 : THREE.MathUtils.lerp(0.04, 1.72, recT);
-      if (attackAction === 'punchR') {
-        rShoulderX = atkShX;
-        rShoulderZ = ap < 0.28 ? THREE.MathUtils.lerp(0.24, 0.72, pCoil) : -0.14;
-        rElbowX = atkElbX;
-        lShoulderX = ap < 0.28 ? 1.44 : THREE.MathUtils.lerp(1.44, 0.14, driveT);
-        lElbowX = THREE.MathUtils.lerp(1.45, 2.0, pDrive);
-        effTorsoY += -pCoil * 0.8 + pDrive * 0.88;
-      } else {
-        lShoulderX = atkShX;
-        lShoulderZ = ap < 0.28 ? THREE.MathUtils.lerp(-0.24, -0.72, pCoil) : 0.14;
-        lElbowX = atkElbX;
-        rShoulderX = ap < 0.28 ? 1.44 : THREE.MathUtils.lerp(1.44, 0.14, driveT);
-        rElbowX = THREE.MathUtils.lerp(1.45, 2.0, pDrive);
-        effTorsoY += pCoil * 0.8 - pDrive * 0.88;
-      }
-      effTorsoX += pCoil * 0.14 - pDrive * 0.34;
-    } else if (attackAction === 'grabL') {
-      lShoulderX = THREE.MathUtils.lerp(lShoulderX, 0.92, grabReach);
-      lElbowX = THREE.MathUtils.lerp(lElbowX, 0.1, grabReach);
-      rShoulderX = THREE.MathUtils.lerp(rShoulderX, -0.42, grabReach);
-    } else if (attackAction === 'grabR') {
-      rShoulderX = THREE.MathUtils.lerp(rShoulderX, 0.92, grabReach);
-      rElbowX = THREE.MathUtils.lerp(rElbowX, 0.1, grabReach);
-      lShoulderX = THREE.MathUtils.lerp(lShoulderX, -0.42, grabReach);
-    } else if (attackAction === 'throwL') {
-      lShoulderX = throwWhip > 0 ? THREE.MathUtils.lerp(lShoulderX, 1.85, throwWhip) : THREE.MathUtils.lerp(lShoulderX, 0.45, throwWind);
-      lShoulderZ = throwWhip > 0 ? 0.12 : -1.05 * throwWind;
-      lElbowX = throwWhip > 0 ? 0.08 : 0.9;
-      effTorsoY += throwWind * 0.56 - throwWhip * 0.64;
-    } else if (attackAction === 'throwR') {
-      rShoulderX = throwWhip > 0 ? THREE.MathUtils.lerp(rShoulderX, 1.85, throwWhip) : THREE.MathUtils.lerp(rShoulderX, 0.45, throwWind);
-      rShoulderZ = throwWhip > 0 ? -0.12 : 1.05 * throwWind;
-      rElbowX = throwWhip > 0 ? 0.08 : 0.9;
-      effTorsoY += -throwWind * 0.56 + throwWhip * 0.64;
-    } else if (attackAction === 'eatL') {
-      lShoulderX = THREE.MathUtils.lerp(lShoulderX, 2.28, eatLift);
-      lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, 0.46, eatLift);
-      lElbowX = THREE.MathUtils.lerp(lElbowX, 1.12, eatLift);
-    } else if (attackAction === 'eatR') {
-      rShoulderX = THREE.MathUtils.lerp(rShoulderX, 2.28, eatLift);
-      rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.46, eatLift);
-      rElbowX = THREE.MathUtils.lerp(rElbowX, 1.12, eatLift);
-    } else if (isKickL || isKickR) {
-      const k = Math.max(kickSnap, kickWind * 0.65);
-      lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, -0.78, k);
-      rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, 0.78, k);
-      lShoulderX = THREE.MathUtils.lerp(lShoulderX, 0.52, k);
-      rShoulderX = THREE.MathUtils.lerp(rShoulderX, 0.52, k);
-    } else if (attackAction === 'pinnedDown') {
-      lShoulderX = 1.45;
-      rShoulderX = 1.45;
-      lElbowX = 1.1;
-      rElbowX = 1.1;
-    } else if (attackAction === 'shoveOff') {
-      const shove = Math.sin(Math.min(1, ap * 1.4) * Math.PI);
-      lShoulderX = THREE.MathUtils.lerp(1.4, 2.95, shove);
-      rShoulderX = THREE.MathUtils.lerp(1.4, 2.95, shove);
-      lElbowX = THREE.MathUtils.lerp(1.2, 0.08, shove);
-      rElbowX = THREE.MathUtils.lerp(1.2, 0.08, shove);
-    }
-
-    const holdL = holdGripActive && holdingSide === 'left';
-    const holdR = holdGripActive && holdingSide === 'right';
     const targetLShX = THREE.MathUtils.lerp(
-      holdL ? 0.92 : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderX, 0.26, kneel), 0.85, slump),
+      THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderX, 0.26, kneel), 0.85, slump),
       0.16,
-      holdL ? 0 : fall
+      fall
     );
     const targetRShX = THREE.MathUtils.lerp(
-      holdR ? 0.92 : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderX, 0.26, kneel), 0.85, slump),
+      THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderX, 0.26, kneel), 0.85, slump),
       0.16,
-      holdR ? 0 : fall
+      fall
     );
-    const targetLShZ = holdL ? -0.26 : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderZ, -0.1, kneel), -0.44, fall);
-    const targetRShZ = holdR ? 0.26 : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderZ, 0.1, kneel), 0.44, fall);
-    const targetLElbX = holdL ? 1.05 : THREE.MathUtils.lerp(THREE.MathUtils.lerp(lElbowX, 0.26, kneel), 0.14, fall);
-    const targetRElbX = holdR ? 1.05 : THREE.MathUtils.lerp(THREE.MathUtils.lerp(rElbowX, 0.26, kneel), 0.14, fall);
+    const targetLShZ = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lShoulderZ, -0.1, kneel), -0.44, fall);
+    const targetRShZ = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rShoulderZ, 0.1, kneel), 0.44, fall);
+    const targetLElbX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(lElbowX, 0.26, kneel), 0.14, fall);
+    const targetRElbX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(rElbowX, 0.26, kneel), 0.14, fall);
 
     // Head: negative X looks DOWN, positive X tilts UP (roar!)
     const baseHeadX = THREE.MathUtils.lerp(
@@ -2369,45 +1514,26 @@ export function createFemaleTitanRig(): TitanRig {
     );
     const slumpedHeadX = THREE.MathUtils.lerp(baseHeadX, -0.68, slump);
     const targetHeadX = THREE.MathUtils.lerp(slumpedHeadX, 0.04, fall);
-    const targetHeadY = isHighKick
-      ? kickHeadYawOffset
-      : Math.sin(p.time * 0.9) * 0.04 * (1 - kneel) + fall * 0.42;
-    const targetHeadZ = isHighKick ? kickHeadRollOffset : 0;
+    const targetHeadY = Math.sin(p.time * 0.9) * 0.04 * (1 - kneel) + fall * 0.42;
 
     // Jaw: negative X opens jaw DOWNWARD (never upward into her nose!)
-    //  - Normal roar (X): opens only a normal mouth amount (~-0.27), cheek skin stays intact!
-    //  - Eating (eatL/eatR) or roaring while cheeks are torn open: unhinges WIDE open (~-0.78)!
-    const isEatingNow = attackAction === 'eatL' || attackAction === 'eatR';
-    const eatJawOpen = isEatingNow
-      ? THREE.MathUtils.clamp((ap - 0.12) / 0.24, 0, 1) * (ap > 0.72 ? THREE.MathUtils.clamp((1 - ap) / 0.28, 0, 1) : 1)
-      : 0;
-    const tearTarget = THREE.MathUtils.clamp(Math.max(p.jawTear ?? 0, eatJawOpen), 0, 1);
-    const roarWideOpen = roar * tearTarget;
-    const targetJawX = THREE.MathUtils.lerp(
-      -0.02 - roar * 0.25 - (freeFall ? 0.14 : 0) - Math.max(eatJawOpen * 0.74, roarWideOpen * 0.51),
-      -0.02,
-      kneel
-    );
-    // Keep wide-jaw opening active during active eating OR while torn-jaw roaring
-    const activeCheekRip = THREE.MathUtils.clamp(Math.max(eatJawOpen, roar > 0.05 ? tearTarget : tearTarget * 0.88), 0, 1);
+    const targetJawX = THREE.MathUtils.lerp(-0.02 - roar * 0.56 - (freeFall ? 0.16 : 0), -0.02, kneel);
 
-    // Back hair trails behind (-X) while running / roaring / falling / whipping kick!
+    // Back hair trails behind (-X) while running / roaring / falling!
     const targetHairBackX =
-      -0.06 - walkAmp * 0.16 - sprintBlend * 0.18 - roar * 0.2 - (freeFall ? 0.28 : 0) - mtKickBlend * 0.18 - Math.sin(p.time * 2.4) * 0.03;
+      -0.06 - walkAmp * 0.16 - sprintBlend * 0.18 - roar * 0.2 - (freeFall ? 0.28 : 0) - Math.sin(p.time * 2.4) * 0.03;
 
-    // Silky damped interpolation (ultra-crisp direct drive during Muay Thai whip!)
-    const damp = isHighKick ? 22.0 : 7.5;
-    const legDamp = isHighKick ? 26.0 : 9.5;
+    // Silky damped interpolation matching Attack Titan!
+    const damp = 7.5;
+    const legDamp = 9.5;
     const dtSafe = Math.max(0.001, dt);
     if (!smPoseInit) {
       smPoseInit = true;
       smBodyY = targetBodyY;
       smBodyRotX = targetBodyRotX;
-      smBodyRotY = effBodyRotY;
       smBodyRotZ = targetBodyRotZ;
       smTorsoX = targetTorsoX;
       smTorsoY = targetTorsoY;
-      smTorsoZ = effTorsoZ;
       smLShX = targetLShX;
       smRShX = targetRShX;
       smLShZ = targetLShZ;
@@ -2422,98 +1548,49 @@ export function createFemaleTitanRig(): TitanRig {
       smRKneeX = targetRKneeX;
       smHeadX = targetHeadX;
       smHeadY = targetHeadY;
-      smHeadZ = targetHeadZ;
       smJawX = targetJawX;
-      smJawTear = activeCheekRip;
       smHairBackX = targetHairBackX;
     } else {
-      smBodyY = THREE.MathUtils.damp(smBodyY, effBodyY, legDamp, dtSafe);
-      smBodyRotX = THREE.MathUtils.damp(smBodyRotX, effBodyRotX, damp, dtSafe);
-      smBodyRotY = THREE.MathUtils.damp(smBodyRotY, effBodyRotY, damp, dtSafe);
-      smBodyRotZ = THREE.MathUtils.damp(smBodyRotZ, effBodyRotZ, damp, dtSafe);
-      smTorsoX = THREE.MathUtils.damp(smTorsoX, effTorsoX, damp, dtSafe);
-      smTorsoY = THREE.MathUtils.damp(smTorsoY, effTorsoY, damp, dtSafe);
-      smTorsoZ = THREE.MathUtils.damp(smTorsoZ, effTorsoZ, damp, dtSafe);
+      smBodyY = THREE.MathUtils.damp(smBodyY, targetBodyY, legDamp, dtSafe);
+      smBodyRotX = THREE.MathUtils.damp(smBodyRotX, targetBodyRotX, damp, dtSafe);
+      smBodyRotZ = THREE.MathUtils.damp(smBodyRotZ, targetBodyRotZ, damp, dtSafe);
+      smTorsoX = THREE.MathUtils.damp(smTorsoX, targetTorsoX, damp, dtSafe);
+      smTorsoY = THREE.MathUtils.damp(smTorsoY, targetTorsoY, damp, dtSafe);
       smLShX = THREE.MathUtils.damp(smLShX, targetLShX, damp, dtSafe);
       smRShX = THREE.MathUtils.damp(smRShX, targetRShX, damp, dtSafe);
       smLShZ = THREE.MathUtils.damp(smLShZ, targetLShZ, damp, dtSafe);
       smRShZ = THREE.MathUtils.damp(smRShZ, targetRShZ, damp, dtSafe);
       smLElbX = THREE.MathUtils.damp(smLElbX, targetLElbX, damp, dtSafe);
       smRElbX = THREE.MathUtils.damp(smRElbX, targetRElbX, damp, dtSafe);
-      smLHipX = THREE.MathUtils.damp(smLHipX, effLHipX, legDamp, dtSafe);
-      smRHipX = THREE.MathUtils.damp(smRHipX, effRHipX, legDamp, dtSafe);
-      smLHipZ = THREE.MathUtils.damp(smLHipZ, effLHipZ, legDamp, dtSafe);
-      smRHipZ = THREE.MathUtils.damp(smRHipZ, effRHipZ, legDamp, dtSafe);
-      smLKneeX = THREE.MathUtils.damp(smLKneeX, isHighKick ? mtStandKneeX : effLKneeX, legDamp, dtSafe);
-      smRKneeX = THREE.MathUtils.damp(smRKneeX, isHighKick ? mtKickKneeX : effRKneeX, legDamp, dtSafe);
+      smLHipX = THREE.MathUtils.damp(smLHipX, targetLHipX, legDamp, dtSafe);
+      smRHipX = THREE.MathUtils.damp(smRHipX, targetRHipX, legDamp, dtSafe);
+      smLHipZ = THREE.MathUtils.damp(smLHipZ, targetLHipZ, legDamp, dtSafe);
+      smRHipZ = THREE.MathUtils.damp(smRHipZ, targetRHipZ, legDamp, dtSafe);
+      smLKneeX = THREE.MathUtils.damp(smLKneeX, targetLKneeX, legDamp, dtSafe);
+      smRKneeX = THREE.MathUtils.damp(smRKneeX, targetRKneeX, legDamp, dtSafe);
       smHeadX = THREE.MathUtils.damp(smHeadX, targetHeadX, damp, dtSafe);
       smHeadY = THREE.MathUtils.damp(smHeadY, targetHeadY, damp, dtSafe);
-      smHeadZ = THREE.MathUtils.damp(smHeadZ, targetHeadZ, damp, dtSafe);
       smJawX = THREE.MathUtils.damp(smJawX, targetJawX, 16, dtSafe);
-      smJawTear = THREE.MathUtils.damp(smJawTear, activeCheekRip, 12, dtSafe);
       smHairBackX = THREE.MathUtils.damp(smHairBackX, targetHairBackX, 10, dtSafe);
     }
 
     body.position.set(0, smBodyY, 0);
-    body.rotation.set(smBodyRotX, smBodyRotY, smBodyRotZ);
+    body.rotation.set(smBodyRotX, 0, smBodyRotZ);
     pelvis.position.set(0, 7.4, 0);
     pelvis.rotation.set(0, 0, 0);
-    upperBody.rotation.set(smTorsoX, smTorsoY, smTorsoZ);
+    upperBody.rotation.set(smTorsoX, smTorsoY, 0);
     leftArm.shoulder.rotation.set(smLShX, 0, smLShZ);
     rightArm.shoulder.rotation.set(smRShX, 0, smRShZ);
     leftArm.elbow.rotation.set(smLElbX, 0, 0);
     rightArm.elbow.rotation.set(smRElbX, 0, 0);
-    if (isHighKick && mtKickBlend > 0.001) {
-      _mtInvBodyQ.copy(body.quaternion).invert();
-      // Planted standing LEFT leg strictly vertical on y=0, toes pivoted out left ~32°!
-      const sDx = 0.0, sDy = -0.996, sDz = -0.085;
-      const sBx = 0.52, sBy = 0.0, sBz = 0.854;
-      setLimbDirQuat(rightLeg.hip, _mtInvBodyQ, _mtThighW, _mtBackW, mtKickBlend, smRHipX, smRHipZ);
-      _mtThighW.set(sDx, sDy, sDz).normalize();
-      _mtBackW.set(sBx, sBy, sBz).normalize();
-      setLimbDirQuat(leftLeg.hip, _mtInvBodyQ, _mtThighW, _mtBackW, mtStandBlend, smLHipX, smLHipZ);
-    } else {
-      leftLeg.hip.rotation.set(smLHipX, 0, smLHipZ);
-      rightLeg.hip.rotation.set(smRHipX, 0, smRHipZ);
-    }
+    leftLeg.hip.rotation.set(smLHipX, 0, smLHipZ);
+    rightLeg.hip.rotation.set(smRHipX, 0, smRHipZ);
     leftLeg.knee.rotation.set(smLKneeX, 0, 0);
     rightLeg.knee.rotation.set(smRKneeX, 0, 0);
-    headGroup.rotation.set(smHeadX, smHeadY, smHeadZ);
+    headGroup.rotation.set(smHeadX, smHeadY, 0);
     jawPivot.rotation.set(smJawX, 0, 0);
     hairBackGroup.rotation.set(smHairBackX, 0, 0);
 
-    applyHardeningAndCrystalFX();
-
-    // Update ripped cheek muscle & peeled skin flap overlays (hidden during normal idle/roar, crystal freeze, or destroyed head)
-    const jawGapFactor = THREE.MathUtils.clamp((-smJawX - 0.14) / 0.62, 0, 1);
-    const tearVis = headSkin.visible && (p.crystalFreeze ?? 0) < 0.08 && smJawTear > 0.025;
-    mouthCavity.scale.set(1 + smJawTear * 0.24, 1 + smJawTear * 0.72 * jawGapFactor + smJawTear * 0.18, 1);
-    mouthCavity.position.y = 0.34 - smJawTear * 0.16 * jawGapFactor;
-    for (let i = 0; i < cheekTearRigs.length; i++) {
-      const r = cheekTearRigs[i];
-      r.group.visible = tearVis;
-      if (!tearVis) continue;
-      const s = r.side;
-      const rip = smJawTear;
-      const stretch = 0.35 + jawGapFactor * 0.95;
-      r.rawMuscle.scale.set(0.55 + rip * 0.55, 0.38 + rip * stretch, 0.5 + rip * 0.55);
-      r.rawMuscle.position.set(s * (-0.06 + rip * 0.04), -0.05 - jawGapFactor * 0.14, 0.06 + rip * 0.04);
-      r.bloodRim.scale.set(1, 0.5 + rip * 0.8, 0.6 + rip * 0.55);
-      r.bloodRim.position.set(s * (0.04 + rip * 0.07), 0.14 + rip * 0.04, 0.04 + rip * 0.08);
-      // Peel upper & lower cheek skin flaps dramatically outward and backward
-      r.flapUpper.position.set(s * (0.08 + rip * 0.14), 0.15 + rip * 0.11, -0.04 + rip * 0.14);
-      r.flapUpper.rotation.set(0.18 * rip, s * -0.34 * rip, s * 0.48 * rip);
-      r.flapLower.position.set(s * (0.09 + rip * 0.17), -0.14 - jawGapFactor * 0.24, 0.02 + rip * 0.14);
-      r.flapLower.rotation.set(-0.24 * rip, s * -0.38 * rip, s * -0.52 * rip);
-      // Stretch wet crimson tendons diagonally between upper cheek & unhinged lower jaw
-      for (let st = 0; st < r.strands.length; st++) {
-        const strand = r.strands[st];
-        const yOff = -0.08 - jawGapFactor * (0.16 + st * 0.04);
-        strand.scale.set(0.85 - jawGapFactor * 0.22, 0.25 + rip * (0.6 + jawGapFactor * 0.95), 0.9);
-        strand.position.set(s * (0.06 + rip * (0.05 + st * 0.01)), yOff, -0.22 + st * 0.19 + rip * 0.05);
-        strand.rotation.set(0.14 * (st - 1), 0, s * (0.18 * rip));
-      }
-    }
     return { footstepSide };
   };
 

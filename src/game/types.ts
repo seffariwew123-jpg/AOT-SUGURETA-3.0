@@ -1,7 +1,7 @@
 export type GrappleMode = 'hold' | 'toggle';
 export type WeaponMode = 'swords' | 'spears';
 export type CharacterRole = 'human' | 'shifter';
-export type TitanType = 'attack' | 'female' | 'armored';
+export type TitanType = 'attack' | 'female';
 export type CameraViewMode = 'third' | 'first' | 'inside';
 export type TitanCombatMode = 'combat' | 'grab';
 export type GrabArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
@@ -17,18 +17,7 @@ export type TitanAttackAction =
   | 'eatL'
   | 'eatR'
   | 'throwL'
-  | 'throwR'
-  | 'highKick'
-  | 'legCaught'
-  | 'bullRush'
-  | 'tackleMount'
-  | 'shovedOff'
-  | 'pinnedDown'
-  | 'shoveOff'
-  | 'armoredCharge'
-  | 'armoredSlam'
-  | 'armoredArmSlamR'
-  | 'armoredArmSlamL';
+  | 'throwR';
 
 export type TitanPhase =
   | 'human'
@@ -222,7 +211,7 @@ export interface HudSnapshot {
   titanType: TitanType;
   camViewMode: CameraViewMode;
   titanPhase: TitanPhase;
-  titanHp: number; // 0..titanMaxHp (Attack: 10000, Female: 8000, Armored: 15000)
+  titanHp: number; // 0..titanMaxHp (Attack: 10000, Female: 8000)
   titanMaxHp: number;
   titanCooldown: number; // seconds left in 20s recovery window
   titanRegenerating: boolean;
@@ -236,8 +225,6 @@ export interface HudSnapshot {
   titanWaitForLandJump: boolean;
   yellowFlash: number; // 0..1 golden lightning strike screen glow
   shifterMarksActive: boolean;
-  armoredLegArmorBroken?: boolean;
-  armoredLegArmorRegen?: number; // 0..1
   clothesTorn: boolean;
   nearClothingStation: boolean;
   lockEnabled: boolean;

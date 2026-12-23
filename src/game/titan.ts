@@ -42,18 +42,7 @@ export interface TitanPoseParams {
     | 'eatL'
     | 'eatR'
     | 'throwL'
-    | 'throwR'
-    | 'highKick'
-    | 'legCaught'
-    | 'bullRush'
-    | 'tackleMount'
-    | 'shovedOff'
-    | 'pinnedDown'
-    | 'shoveOff'
-    | 'armoredCharge'
-    | 'armoredSlam'
-    | 'armoredArmSlamR'
-    | 'armoredArmSlamL';
+    | 'throwR';
   attackProgress?: number; // 0..1
   holdingSide?: 'none' | 'left' | 'right';
   holdGripActive?: boolean; // Keep holding arm clenched & raised even while kneeling/exiting!
@@ -64,10 +53,6 @@ export interface TitanPoseParams {
   hardeningProgress?: number; // 0..1 progressive spark-fed growth (hands -> forearms -> nape)
   crystalFreeze?: number; // 0..1 full-body diamond freeze sweeping outward from chest (Z ability)
   crystalCrack?: number; // 0..1 cracking & piece-by-piece shatter collapse progress after 60s
-  jawTear?: number; // 0..1 Female Titan cheek skin torn open during/after eating (wide unhinged jaw)
-  rearLegArmorBroken?: boolean; // Armored Titan T toggle: behind-knee armor shattered to unlock sprint
-  rearLegArmorRegen?: number; // 0..1 gradual regrowth of behind-knee armor plates
-  armoredShellBroken?: boolean; // Armored Titan enemy outer armor plates shattered (vulnerable to lethal hit)
 }
 
 export interface TitanRig {
@@ -2214,55 +2199,22 @@ export function createTitanRig(): TitanRig {
     if (trip > 0) {
       baseBodyY = THREE.MathUtils.lerp(baseBodyY, 0.72, easeOutCubic(trip));
     }
-    const isBullRush = attackAction === 'bullRush';
-    const isTackleMount = attackAction === 'tackleMount';
-    const isShovedOff = attackAction === 'shovedOff';
-    const isPinnedDown = attackAction === 'pinnedDown';
-    const isShoveOff = attackAction === 'shoveOff';
-    const activeBlock =
-      kneel < 0.1 && roar < 0.1 && !airborne && !freeFall && buckle < 0.1 && trip < 0.1 && fall < 0.05 &&
-      Boolean(p.blocking) && (p.combatMode ?? 'grab') === 'combat';
-    if (isTackleMount) {
-      baseBodyY = -2.05;
-    } else if (isShovedOff) {
-      baseBodyY = THREE.MathUtils.lerp(-0.4, 1.35, Math.sin(ap * Math.PI));
-    } else if (isPinnedDown || isShoveOff) {
-      baseBodyY = isShoveOff && ap > 0.72
-        ? THREE.MathUtils.lerp(1.05, 0.35, easeOutCubic((ap - 0.72) / 0.28))
-        : 1.05;
-    } else if (activeBlock) {
-      baseBodyY -= 0.42;
-    }
     const targetBodyY = THREE.MathUtils.lerp(baseBodyY, 0.34, fall) * SCALE;
 
     const tripRotX = -trip * 1.48;
     const fallRotX = -fall * 1.52;
     const diveRotX = freeFall ? -freeFallDive * 0.42 : 0;
-    const specialRotX = isBullRush
-      ? -0.52
-      : isTackleMount
-        ? -0.46
-        : isShovedOff
-          ? 0.52 * Math.sin(ap * Math.PI)
-          : isPinnedDown
-            ? 1.52 // flat on BACK facing UP toward attacker!
-            : isShoveOff
-              ? ap > 0.72
-                ? THREE.MathUtils.lerp(1.52, 0.65, easeOutCubic((ap - 0.72) / 0.28))
-                : 1.52
-              : 0;
-    const targetBodyRotX = fall > 0 ? fallRotX : trip > 0 ? tripRotX : specialRotX !== 0 ? specialRotX : diveRotX;
+    const targetBodyRotX = fall > 0 ? fallRotX : trip > 0 ? tripRotX : diveRotX;
     const targetBodyRotZ =
       fall * 0.05 +
       (limping ? Math.sin(walkPhase) * 0.16 * walkAmp + limpSide * 0.08 * walkAmp : 0);
 
-    const isBullRushCharge = attackAction === 'bullRush';
-    const stride = isBullRushCharge ? 0.88 : 0.56 + sprintBlend * 0.22;
-    const kneeFlex = isBullRushCharge ? 1.08 : (0.58 + sprintBlend * 0.42) * walkAmp;
-    let lHipX = moving || isBullRushCharge ? sw * stride : 0.03;
-    let rHipX = moving || isBullRushCharge ? -sw * stride : -0.03;
-    let lKneeX = moving || isBullRushCharge ? -Math.max(0, Math.cos(walkPhase)) * kneeFlex : -0.08;
-    let rKneeX = moving || isBullRushCharge ? -Math.max(0, -Math.cos(walkPhase)) * kneeFlex : -0.08;
+    const stride = 0.56 + sprintBlend * 0.22;
+    const kneeFlex = (0.58 + sprintBlend * 0.42) * walkAmp;
+    let lHipX = moving ? sw * stride : 0.03;
+    let rHipX = moving ? -sw * stride : -0.03;
+    let lKneeX = moving ? -Math.max(0, Math.cos(walkPhase)) * kneeFlex : -0.08;
+    let rKneeX = moving ? -Math.max(0, -Math.cos(walkPhase)) * kneeFlex : -0.08;
 
     if (grabReach > 0 && kneel < 0.1 && !airborne) {
       // Asymmetric one-knee deep crouch matching the reaching side!
@@ -2329,41 +2281,6 @@ export function createTitanRig(): TitanRig {
       }
     }
 
-    if (isTackleMount) {
-      lHipX = 1.18;
-      rHipX = 1.18;
-      lKneeX = -1.95;
-      rKneeX = -1.95;
-    } else if (isShovedOff) {
-      // Defensive tucked knees flying backward while facing enemy!
-      const recoil = Math.sin(ap * Math.PI);
-      lHipX = THREE.MathUtils.lerp(0.18, 0.72, recoil);
-      rHipX = THREE.MathUtils.lerp(0.12, 0.48, recoil);
-      lKneeX = THREE.MathUtils.lerp(-0.22, -1.12, recoil);
-      rKneeX = THREE.MathUtils.lerp(-0.18, -0.84, recoil);
-    } else if (isPinnedDown) {
-      // Active writhing & bent knees resisting underneath!
-      const squirm = Math.sin(p.time * 9.5) * 0.12;
-      const slamJolt = Math.exp(-Math.pow((ap - 0.8) / 0.08, 2));
-      lHipX = 0.48 + squirm - slamJolt * 0.25;
-      rHipX = 0.56 - squirm - slamJolt * 0.25;
-      lKneeX = -0.92 + slamJolt * 0.45;
-      rKneeX = -1.04 + slamJolt * 0.45;
-    } else if (isShoveOff) {
-      // Planted bent-knee drive bracing to bench-press attacker straight UP!
-      const drive = ap < 0.28 ? easeOutCubic(ap / 0.28) : ap < 0.68 ? 1.0 : Math.max(0, 1 - (ap - 0.68) / 0.32);
-      lHipX = THREE.MathUtils.lerp(0.45, 0.96, drive);
-      rHipX = THREE.MathUtils.lerp(0.45, 0.96, drive);
-      lKneeX = THREE.MathUtils.lerp(-0.82, -1.82, drive);
-      rKneeX = THREE.MathUtils.lerp(-0.82, -1.82, drive);
-    } else if (activeBlock) {
-      // Firm crouched defensive blocking base
-      lHipX = 0.26;
-      rHipX = 0.22;
-      lKneeX = -0.52;
-      rKneeX = -0.46;
-    }
-
     const lHipBuckle = buckle > 0 ? THREE.MathUtils.lerp(lHipX, 1.38, buckle) : lHipX;
     const rHipBuckle = buckle > 0 ? THREE.MathUtils.lerp(rHipX, 1.38, buckle) : rHipX;
     const lKneeBuckle = buckle > 0 ? THREE.MathUtils.lerp(lKneeX, -2.55, buckle) : lKneeX;
@@ -2419,19 +2336,6 @@ export function createTitanRig(): TitanRig {
           : 0;
     const grabLean = -grabReach * 0.82;
 
-    // Victim hit-reaction pulses synced directly to Attack Titan's tackleMount timeline (punch1 @ 0.18, punch2 @ 0.45, slam @ 0.78)
-    const pinHit1 = isPinnedDown ? Math.exp(-Math.pow((ap - 0.2) / 0.065, 2)) : 0;
-    const pinHit2 = isPinnedDown ? Math.exp(-Math.pow((ap - 0.47) / 0.065, 2)) : 0;
-    const pinSlam = isPinnedDown ? Math.exp(-Math.pow((ap - 0.8) / 0.085, 2)) : 0;
-    const shoveDrive = isShoveOff
-      ? ap < 0.28
-        ? 0
-        : ap < 0.54
-          ? easeOutCubic((ap - 0.28) / 0.26)
-          : Math.max(0, 1 - easeOutCubic((ap - 0.54) / 0.46))
-      : 0;
-    const shoveCoil = isShoveOff ? (ap < 0.28 ? easeOutCubic(ap / 0.28) : 0) : 0;
-
     const baseTorsoX = THREE.MathUtils.lerp(
       -0.06 -
         walkAmp * 0.1 -
@@ -2440,9 +2344,7 @@ export function createTitanRig(): TitanRig {
         kickLean +
         grabLean +
         punchTorsoLean -
-        (isBullRush ? 0.24 : 0) -
-        (isShoveOff ? shoveDrive * 0.44 - shoveCoil * 0.08 : 0) -
-        (activeStance && blocking ? 0.24 : activeStance && combatMode === 'combat' && !isPunchAction ? 0.1 : 0) +
+        (activeStance && blocking ? 0.2 : activeStance && combatMode === 'combat' && !isPunchAction ? 0.1 : 0) +
         (attackAction === 'throwR' || attackAction === 'throwL' ? throwWind * 0.14 - throwWhip * 0.26 : 0) +
         (eatLift > 0 ? eatLift * 0.14 : 0) +
         (freeFall ? 0.18 - freeFallDive * 0.25 : 0) +
@@ -2457,7 +2359,6 @@ export function createTitanRig(): TitanRig {
       punchTwist +
       throwTwist +
       grabTwist +
-      (isPinnedDown ? pinHit1 * 0.22 - pinHit2 * 0.22 + Math.sin(p.time * 7.5) * 0.05 : 0) +
       (isKickL ? kickWind * 0.16 - kickSnap * 0.34 : 0) +
       (isKickR ? kickSnap * 0.34 - kickWind * 0.16 : 0) +
       (moving ? -sw * (0.14 + sprintBlend * 0.06) : 0);
@@ -2474,14 +2375,13 @@ export function createTitanRig(): TitanRig {
     // Combat guard NEVER interferes while executing a punch or kick!
     const useCombatGuard = activeStance && combatMode === 'combat' && !isPunchAction && !isKickL && !isKickR;
     if (activeStance && blocking) {
-      // Bold X-guard blocking high in front of head/face with braced tension tremor (COMBAT mode only!)
-      const bTrem = Math.sin(p.time * 5.2) * 0.025;
-      lShoulderX = 1.98 + bTrem;
-      rShoulderX = 1.98 - bTrem;
-      lShoulderZ = 0.44;
-      rShoulderZ = -0.44;
-      lElbowX = 1.54;
-      rElbowX = 1.54;
+      // Bold X-guard blocking high in front of head/face (COMBAT mode only!)
+      lShoulderX = 1.92;
+      rShoulderX = 1.92;
+      lShoulderZ = 0.42;
+      rShoulderZ = -0.42;
+      lElbowX = 1.48;
+      rElbowX = 1.48;
     } else if (useCombatGuard) {
       // Classic Eren Attack Titan kickboxing guard — fists raised beside chin/head!
       const bob = Math.sin(p.time * 4.2) * 0.04;
@@ -2651,103 +2551,6 @@ export function createTitanRig(): TitanRig {
       rShoulderX = THREE.MathUtils.lerp(rShoulderX, 0.55, k);
       lElbowX = THREE.MathUtils.lerp(lElbowX, 0.85, k);
       rElbowX = THREE.MathUtils.lerp(rElbowX, 0.85, k);
-    } else if (isBullRush) {
-      // Dynamic charging sprint: aggressive pumping arms hunched forward ready to tackle!
-      lShoulderX = 1.05 - sw * 0.86;
-      rShoulderX = 1.05 + sw * 0.86;
-      lShoulderZ = -0.34;
-      rShoulderZ = 0.34;
-      lElbowX = 1.24 + Math.max(0, -sw) * 0.46;
-      rElbowX = 1.24 + Math.max(0, sw) * 0.46;
-    } else if (isTackleMount) {
-      // Mounted astride victim:
-      // 0.00..0.30 -> RIGHT heavy punch down
-      // 0.30..0.60 -> LEFT heavy punch down
-      // 0.60..1.00 -> Massive double-fist overhead SLAMDOWN onto victim's face!
-      if (ap < 0.3) {
-        const u = ap / 0.3;
-        const hit = u < 0.45 ? easeOutCubic(u / 0.45) : 1 - easeOutCubic((u - 0.45) / 0.55);
-        rShoulderX = THREE.MathUtils.lerp(0.85, 2.35, hit < 0.5 ? hit * 2 : 0) + (u >= 0.45 ? 0.6 * (1 - hit) : 0);
-        if (u >= 0.38 && u < 0.68) {
-          rShoulderX = 1.38;
-          rElbowX = 0.12;
-        } else {
-          rShoulderX = 2.4;
-          rElbowX = 1.45;
-        }
-        lShoulderX = 0.52;
-        lElbowX = 1.1;
-      } else if (ap < 0.6) {
-        const u = (ap - 0.3) / 0.3;
-        if (u >= 0.38 && u < 0.68) {
-          lShoulderX = 1.38;
-          lElbowX = 0.12;
-        } else {
-          lShoulderX = 2.4;
-          lElbowX = 1.45;
-        }
-        rShoulderX = 0.52;
-        rElbowX = 1.1;
-      } else {
-        const u = (ap - 0.6) / 0.4;
-        if (u < 0.45) {
-          const raise = easeOutCubic(u / 0.45);
-          lShoulderX = THREE.MathUtils.lerp(0.9, 2.85, raise);
-          rShoulderX = THREE.MathUtils.lerp(0.9, 2.85, raise);
-          lElbowX = 0.55;
-          rElbowX = 0.55;
-        } else {
-          const slam = easeOutCubic(Math.min(1, (u - 0.45) / 0.25));
-          lShoulderX = THREE.MathUtils.lerp(2.85, 1.12, slam);
-          rShoulderX = THREE.MathUtils.lerp(2.85, 1.12, slam);
-          lElbowX = THREE.MathUtils.lerp(0.55, 0.1, slam);
-          rElbowX = THREE.MathUtils.lerp(0.55, 0.1, slam);
-        }
-        lShoulderZ = -0.18;
-        rShoulderZ = 0.18;
-      }
-      lHipX = 1.15;
-      rHipX = 1.15;
-      lKneeX = -1.95;
-      rKneeX = -1.95;
-    } else if (isShovedOff) {
-      // Defensive forearms raised in front of chest while pushed backward facing enemy!
-      const recoil = Math.sin(ap * Math.PI);
-      lShoulderX = THREE.MathUtils.lerp(1.15, 1.56, recoil);
-      rShoulderX = THREE.MathUtils.lerp(1.15, 1.56, recoil);
-      lShoulderZ = THREE.MathUtils.lerp(-0.32, -0.58, recoil);
-      rShoulderZ = THREE.MathUtils.lerp(0.32, 0.58, recoil);
-      lElbowX = THREE.MathUtils.lerp(0.75, 1.05, recoil);
-      rElbowX = THREE.MathUtils.lerp(0.75, 1.05, recoil);
-    } else if (isPinnedDown) {
-      // Actively shielding face & snapping arms wide on punches/slamdown while writhing!
-      const wiggle = Math.sin(p.time * 10.5) * 0.08;
-      const blastOpen = Math.max(pinHit1 * 0.85, pinHit2 * 0.85, pinSlam * 1.15);
-      lShoulderX = THREE.MathUtils.lerp(1.68 + wiggle, 1.18, pinHit2 * 0.65 + pinSlam * 0.85);
-      rShoulderX = THREE.MathUtils.lerp(1.68 - wiggle, 1.18, pinHit1 * 0.65 + pinSlam * 0.85);
-      lShoulderZ = THREE.MathUtils.lerp(0.28, -0.92, blastOpen);
-      rShoulderZ = THREE.MathUtils.lerp(-0.28, 0.92, blastOpen);
-      lElbowX = THREE.MathUtils.lerp(1.62, 0.42, blastOpen);
-      rElbowX = THREE.MathUtils.lerp(1.62, 0.42, blastOpen);
-    } else if (isShoveOff) {
-      // True bench-press shove straight UP (+Y) toward attacker! (bodyRotX=+1.52 -> shoulderX=+1.65 points straight UP!)
-      if (ap < 0.28) {
-        // Coil hands tight against chest preparing explosive push
-        lShoulderX = THREE.MathUtils.lerp(1.52, 1.12, shoveCoil);
-        rShoulderX = THREE.MathUtils.lerp(1.52, 1.12, shoveCoil);
-        lElbowX = THREE.MathUtils.lerp(1.4, 2.12, shoveCoil);
-        rElbowX = THREE.MathUtils.lerp(1.4, 2.12, shoveCoil);
-        lShoulderZ = -0.22;
-        rShoulderZ = 0.22;
-      } else {
-        // Drive both palms explosively STRAIGHT UP locking elbows out!
-        lShoulderX = THREE.MathUtils.lerp(1.12, 1.72, shoveDrive);
-        rShoulderX = THREE.MathUtils.lerp(1.12, 1.72, shoveDrive);
-        lElbowX = THREE.MathUtils.lerp(2.12, 0.04, shoveDrive);
-        rElbowX = THREE.MathUtils.lerp(2.12, 0.04, shoveDrive);
-        lShoulderZ = -0.14;
-        rShoulderZ = 0.14;
-      }
     }
 
     if (airborne && !freeFall) {
@@ -2797,10 +2600,7 @@ export function createTitanRig(): TitanRig {
         roar * 0.36 +
         grabReach * 0.48 +
         eatLift * 0.22 +
-        (activeStance && blocking ? -0.18 : 0) +
-        (isPinnedDown ? pinSlam * 0.34 : 0) +
-        (isShoveOff ? -shoveDrive * 0.28 : 0) +
-        (isShovedOff ? 0.18 * Math.sin(ap * Math.PI) : 0) +
+        (activeStance && blocking ? -0.12 : 0) +
         (freeFall ? -0.25 * freeFallDive : 0),
       -0.32,
       kneel
@@ -2808,16 +2608,13 @@ export function createTitanRig(): TitanRig {
     const slumpedHeadX = THREE.MathUtils.lerp(baseHeadX, -0.68, slump);
     const targetHeadX = THREE.MathUtils.lerp(slumpedHeadX, 0.04, fall);
     const targetHeadY =
-      (isPinnedDown ? pinHit1 * 0.72 - pinHit2 * 0.72 + Math.sin(p.time * 8.5) * 0.08 : Math.sin(p.time * 0.9) * 0.04 * (1 - kneel)) -
+      Math.sin(p.time * 0.9) * 0.04 * (1 - kneel) -
       punchTwist * 0.55 -
       throwTwist * 0.45 +
       fall * 0.42;
     const targetJawX = THREE.MathUtils.lerp(
       -0.04 -
         roar * 0.58 -
-        (isPinnedDown ? Math.max(pinHit1, pinHit2, pinSlam) * 0.55 : 0) -
-        (isShoveOff ? shoveDrive * 0.52 : 0) -
-        (isShovedOff ? 0.22 * Math.sin(ap * Math.PI) : 0) -
         Math.max(punchSnap, kickSnap) * 0.28 -
         eatChomp * 0.85 -
         (freeFall ? 0.18 : 0),
