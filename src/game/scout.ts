@@ -134,6 +134,7 @@ export interface ScoutRig {
     lHip: THREE.Object3D;
     rHip: THREE.Object3D;
   };
+  resetPoseState?: () => void;
   dispose: () => void;
 }
 
@@ -1802,6 +1803,39 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
   let hasPrevRootYaw = false;
   let smTurnBank = 0;
 
+  const resetPoseState = () => {
+    curPitch = 0;
+    curYaw = 0;
+    curRoll = 0;
+    curBodyY = 0;
+    curBodyZ = 0;
+    curUpperPitch = 0;
+    curUpperYaw = 0;
+    curOdmPitch = 0;
+    curOdmOffsetZ = 0;
+    prevVertVel = 0;
+    landSquash = 0;
+    wasGrounded = true;
+    runPhase = 0;
+    prevRootYaw = 0;
+    hasPrevRootYaw = false;
+    smTurnBank = 0;
+
+    body.position.set(0, 0, 0);
+    body.rotation.order = 'YXZ';
+    body.rotation.set(0, 0, 0);
+    upperBody.rotation.set(0, 0, 0);
+    headGroup.rotation.set(0, 0, 0);
+    leftArm.rotation.set(0, 0, -0.06);
+    rightArm.rotation.set(0, 0, 0.06);
+    leftLeg.rotation.set(0, 0, 0);
+    rightLeg.rotation.set(0, 0, 0);
+    leftArmObj.swordObj.sword.rotation.set(0, 0, 0);
+    rightArmObj.swordObj.sword.rotation.set(0, 0, 0);
+    odm.position.set(0, 1.18, 0);
+    odm.rotation.set(0, 0, 0);
+  };
+
   // Verified right-hand-rule signs for Scout facing -Z:
   //   body.rotation.x < 0 => lean FORWARD (-Z) | > 0 => lean BACK (+Z)
   //   upperBody.rotation.x > 0 => arch chest BACK (+Z) from waist
@@ -2299,69 +2333,68 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       tHy = 0;
       tHz = -targetRoll * 0.5;
     } else if (grounded) {
-      // Smooth angular turn velocity from actual root.rotation.y (no double crab-walk twist from strafeInput!)
-      let yawDelta = 0;
-      if (hasPrevRootYaw) {
-        yawDelta = root.rotation.y - prevRootYaw;
-        while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
-        while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
-      } else {
-        hasPrevRootYaw = true;
-      }
+      // Keep grounded locomotion strictly upright around world Y so turning/spinning never skews the rig!
+      hasPrevRootYaw = false;
       prevRootYaw = root.rotation.y;
-      const turnVel = dt > 0.0001 ? THREE.MathUtils.clamp(yawDelta / dt, -8, 8) : 0;
-      const rawBank = THREE.MathUtils.clamp(turnVel * 0.022, -0.14, 0.14);
-      smTurnBank = THREE.MathUtils.damp(smTurnBank, rawBank, 10, dt);
+      smTurnBank = 0;
 
-      // Calibrated precisely to actual human speeds: Walk = 8.5, Sprint = 14.5
+      // Calibrated precisely to actual human speeds: Walk = 8.5, Sprint = 21.0
       const walkBlend = THREE.MathUtils.clamp(speed / 8.5, 0, 1);
-      const sprintBlend = THREE.MathUtils.clamp((speed - 8.5) / 6.0, 0, 1);
+      const sprintBlend = THREE.MathUtils.clamp((speed - 8.5) / 12.5, 0, 1);
 
-      if (speed > 0.65) {
+      if (speed > 0.35) {
         // Continuous accumulated phase prevents limb jumping/jitter when speed or direction changes!
-        const strideFreq = 5.8 + walkBlend * 3.0 + sprintBlend * 3.8;
+        // Walk = 6.8 rad/s (~0.92s cycle), Sprint = 11.8 rad/s (~0.53s cycle — clean natural R6 stride)
+        const strideFreq = 5.2 + walkBlend * 1.6 + sprintBlend * 5.0;
         runPhase += dt * strideFreq;
 
         const s = Math.sin(runPhase);
         const c = Math.cos(runPhase);
-        const strideWeight = THREE.MathUtils.clamp((speed - 0.5) / 2.2, 0, 1);
+        const rawW = THREE.MathUtils.clamp((speed - 0.35) / 4.2, 0, 1);
+        const strideWeight = rawW * rawW * (3 - 2 * rawW);
 
-        // Crisp double-beat vertical stride bounce + grounded weight shift
-        const bob = (Math.abs(c) * (0.045 * walkBlend + 0.068 * sprintBlend) - 0.02 * walkBlend);
+        // Subtle grounded walk bob -> crisp athletic sprint lift (no pogo bounce)
+        const bob =
+          Math.abs(c) * (0.03 * walkBlend + 0.07 * sprintBlend) -
+          0.015 * walkBlend -
+          0.035 * sprintBlend;
         targetBodyY = bob * strideWeight - landSquash;
 
-        // Clean upright poised walk -> athletic forward-leaning sprint
-        targetPitch = -(0.045 * walkBlend + 0.155 * sprintBlend) - landSquash * 0.32;
-        targetUpperPitch = -(0.03 * walkBlend + 0.08 * sprintBlend);
-        // Natural opposite-shoulder counter-twist (zero fighting with root.rotation.y!)
-        targetUpperYaw = -s * (0.065 * walkBlend + 0.095 * sprintBlend);
+        // Sleek natural forward lean without pulsing pitch wobble
+        targetPitch = -(0.04 * walkBlend + 0.14 * sprintBlend) - landSquash * 0.32;
+        targetUpperPitch = -(0.02 * walkBlend + 0.06 * sprintBlend);
+        // Gentle opposite-shoulder counter-twist (stays clean even while spinning fast)
+        targetUpperYaw = s * (0.04 * walkBlend + 0.06 * sprintBlend);
         targetYaw = 0;
-        // Lean naturally INTO actual turns only
-        targetRoll = smTurnBank * strideWeight;
+        // Zero sideways turn tilt so running while turning looks identical to running straight
+        targetRoll = 0;
 
-        // Balanced rhythmic legs & subtle outward clearance
-        const legSwing = 0.58 * walkBlend + 0.36 * sprintBlend;
-        tLLx = s * legSwing * strideWeight;
-        tRLx = -s * legSwing * strideWeight;
+        // Clean wide-open athletic R6 leg stride (balanced front/back in world space, zero chest-kicking)
+        const legSwing = 0.48 * walkBlend + 0.44 * sprintBlend;
+        const legLeanComp = 0.1 * sprintBlend * strideWeight;
+        tLLx = s * legSwing * strideWeight + legLeanComp;
+        tRLx = -s * legSwing * strideWeight + legLeanComp;
         tLLz = -0.025;
         tRLz = 0.025;
 
-        // Natural energetic arm swing with slight outward flare clearing hips/gear
-        const armSwing = 0.46 * walkBlend + 0.42 * sprintBlend;
-        tLAx = -s * armSwing * strideWeight + 0.08 * sprintBlend;
-        tRAx = s * armSwing * strideWeight + 0.08 * sprintBlend;
-        tLAy = 0.04 * sprintBlend;
-        tRAy = -0.04 * sprintBlend;
-        tLAz = -0.08 - walkBlend * 0.04 - sprintBlend * 0.08;
-        tRAz = 0.08 + walkBlend * 0.04 + sprintBlend * 0.08;
+        // Pure clean opposite arm swing matching legs (no twisted yaw kinks)
+        const armSwing = 0.38 * walkBlend + 0.48 * sprintBlend;
+        const armLeanComp = 0.12 * sprintBlend * strideWeight;
+        tLAx = -s * armSwing * strideWeight + armLeanComp;
+        tRAx = s * armSwing * strideWeight + armLeanComp;
+        tLAy = 0;
+        tRAy = 0;
+        tLAz = -0.08 - walkBlend * 0.03 - sprintBlend * 0.06 * strideWeight;
+        tRAz = 0.08 + walkBlend * 0.03 + sprintBlend * 0.06 * strideWeight;
 
         // Smooth head stabilization looking cleanly ahead
-        tHx = -(targetPitch + targetUpperPitch) * 0.72 - camPitch * 0.18;
-        tHy = -targetUpperYaw * 0.7 + smTurnBank * 0.55;
-        tHz = -targetRoll * 0.35;
+        tHx = -(targetPitch + targetUpperPitch) * 0.82 - camPitch * 0.18;
+        tHy = -targetUpperYaw * 0.65;
+        tHz = 0;
       } else {
+        // Reset stride phase cleanly when idle so next step always starts smoothly from neutral!
+        runPhase = 0;
         // Calm subtle idle breathing with zero snap
-        smTurnBank = THREE.MathUtils.damp(smTurnBank, 0, 10, dt);
         const breathe = Math.sin(time * 2.2);
         targetBodyY = breathe * 0.022 - landSquash;
         targetPitch = -landSquash * 0.28;
@@ -2501,29 +2534,30 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       tHy = -targetYaw * 0.5;
       tHz = -targetRoll * 0.35;
     } else {
-      // Clean unhooked jump rise vs falling glide
-      const rising = verticalVel > 2.0;
-      targetPitch = rising ? -0.16 : -0.22 * aero - forwardInput * 0.12;
+      // Dynamic athletic unhooked jump: explosive rise tuck -> balanced mid-air apex -> landing brace
+      const jumpBlend = THREE.MathUtils.clamp((verticalVel + 10) / 24, 0, 1); // 1 = rising launch, 0 = descending brace
+      const riseFactor = Math.max(0, Math.min(1, verticalVel / 14));
+      targetBodyY = 0.08 * riseFactor;
+      targetPitch = THREE.MathUtils.lerp(-0.18, -0.06, jumpBlend) - forwardInput * 0.1;
+      targetUpperPitch = THREE.MathUtils.lerp(-0.08, 0.06, jumpBlend);
+      targetUpperYaw = THREE.MathUtils.lerp(0, -0.14, riseFactor);
       targetYaw = 0;
       targetRoll = -strafeInput * 0.18;
 
-      if (rising) {
-        tLLx = 0.32;  // Front knee slightly forward
-        tRLx = -0.28; // Back leg slightly behind
-        tLAx = -0.24;
-        tRAx = -0.24;
-        tLAz = -0.22;
-        tRAz = 0.22;
-      } else {
-        tLLx = -0.18 + flutter;
-        tRLx = -0.34 - flutter;
-        tLAx = -0.36 + flutter;
-        tRAx = -0.36 - flutter;
-        tLAz = -0.32;
-        tRAz = 0.32;
-      }
+      // Legs: front knee drives high on launch, then opens into landing brace during descent
+      tLLx = THREE.MathUtils.lerp(0.18, 0.68, jumpBlend) + (1 - jumpBlend) * flutter * 0.5;
+      tRLx = THREE.MathUtils.lerp(-0.24, -0.46, jumpBlend) - (1 - jumpBlend) * flutter * 0.5;
+      tLLz = THREE.MathUtils.lerp(-0.09, -0.04, jumpBlend);
+      tRLz = THREE.MathUtils.lerp(0.09, 0.04, jumpBlend);
 
-      tHx = -targetPitch * 0.7 - camPitch * 0.18;
+      // Arms: dynamic opposite launch lift transitioning to wide balance spread in descent
+      tLAx = THREE.MathUtils.lerp(-0.28, 0.48, jumpBlend) + (1 - jumpBlend) * flutter * 0.6;
+      tRAx = THREE.MathUtils.lerp(-0.22, -0.32, jumpBlend) - (1 - jumpBlend) * flutter * 0.6;
+      tLAz = THREE.MathUtils.lerp(-0.54, -0.22, jumpBlend);
+      tRAz = THREE.MathUtils.lerp(0.54, 0.22, jumpBlend);
+
+      tHx = -(targetPitch + targetUpperPitch) * 0.72 - camPitch * 0.18;
+      tHy = -targetUpperYaw * 0.5;
       tHz = -targetRoll * 0.4;
     }
 
@@ -2750,7 +2784,23 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
 
     headGroup.visible = hasHead && !hideHead;
 
-    const k = pMode !== 'none' ? 18 : sliding || megadashing || isDodging ? 22 : dead || !hasUpperTorso ? 16 : 14;
+    const k =
+      pMode !== 'none'
+        ? 18
+        : sliding || megadashing || isDodging
+          ? 22
+          : dead || !hasUpperTorso
+            ? 16
+            : grounded
+              ? 9.5
+              : 14;
+    // Scale cyclic limb tracking rate up during walk/sprint so fast strides reach full wide-open extension
+    const groundWalkB = grounded ? THREE.MathUtils.clamp(speed / 8.5, 0, 1) : 0;
+    const groundSprintB = grounded ? THREE.MathUtils.clamp((speed - 8.5) / 12.5, 0, 1) : 0;
+    const kLimb =
+      grounded && !sliding && !megadashing && !isDodging && !dead && hasUpperTorso && pMode === 'none'
+        ? 9.5 + groundWalkB * 6.5 + groundSprintB * 10.0
+        : k;
 
     // Always use YXZ order for upright/crawling movement so yaw turns rotate cleanly around world Y without tilting sideways!
     body.rotation.order = 'YXZ';
@@ -2784,11 +2834,11 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       rightLeg.rotation.set(tRLx, 0, tRLz);
       headGroup.rotation.set(THREE.MathUtils.clamp(tHx, -0.55, 0.8), tHy, tHz);
     } else {
-      curBodyY = THREE.MathUtils.damp(curBodyY, targetBodyY, k, dt);
+      curBodyY = THREE.MathUtils.damp(curBodyY, targetBodyY, kLimb, dt);
       curBodyZ = THREE.MathUtils.damp(curBodyZ, targetBodyZ, k, dt);
       curPitch = THREE.MathUtils.damp(curPitch, targetPitch, k, dt);
       curUpperPitch = THREE.MathUtils.damp(curUpperPitch, targetUpperPitch, k, dt);
-      curUpperYaw = THREE.MathUtils.damp(curUpperYaw, targetUpperYaw, k, dt);
+      curUpperYaw = THREE.MathUtils.damp(curUpperYaw, targetUpperYaw, kLimb, dt);
       curOdmPitch = THREE.MathUtils.damp(curOdmPitch, targetOdmPitch, k, dt);
       curOdmOffsetZ = THREE.MathUtils.damp(curOdmOffsetZ, targetOdmOffsetZ, k, dt);
       curYaw = THREE.MathUtils.damp(curYaw, targetYaw, k, dt);
@@ -2802,21 +2852,21 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       upperBody.rotation.x = curUpperPitch;
       upperBody.rotation.y = curUpperYaw;
 
-      leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, tLAx, k, dt);
-      leftArm.rotation.y = THREE.MathUtils.damp(leftArm.rotation.y, tLAy, k, dt);
-      leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, tLAz, k, dt);
-      rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, tRAx, k, dt);
-      rightArm.rotation.y = THREE.MathUtils.damp(rightArm.rotation.y, tRAy, k, dt);
-      rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, tRAz, k, dt);
+      leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, tLAx, kLimb, dt);
+      leftArm.rotation.y = THREE.MathUtils.damp(leftArm.rotation.y, tLAy, kLimb, dt);
+      leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, tLAz, kLimb, dt);
+      rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, tRAx, kLimb, dt);
+      rightArm.rotation.y = THREE.MathUtils.damp(rightArm.rotation.y, tRAy, kLimb, dt);
+      rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, tRAz, kLimb, dt);
       leftArmObj.swordObj.sword.rotation.set(tSwordPitch, 0, 0);
       rightArmObj.swordObj.sword.rotation.set(tSwordPitch, 0, 0);
 
-      leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, tLLx, k, dt);
-      leftLeg.rotation.y = THREE.MathUtils.damp(leftLeg.rotation.y, 0, k, dt);
-      leftLeg.rotation.z = THREE.MathUtils.damp(leftLeg.rotation.z, tLLz, k, dt);
-      rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, tRLx, k, dt);
-      rightLeg.rotation.y = THREE.MathUtils.damp(rightLeg.rotation.y, 0, k, dt);
-      rightLeg.rotation.z = THREE.MathUtils.damp(rightLeg.rotation.z, tRLz, k, dt);
+      leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, tLLx, kLimb, dt);
+      leftLeg.rotation.y = THREE.MathUtils.damp(leftLeg.rotation.y, 0, kLimb, dt);
+      leftLeg.rotation.z = THREE.MathUtils.damp(leftLeg.rotation.z, tLLz, kLimb, dt);
+      rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, tRLx, kLimb, dt);
+      rightLeg.rotation.y = THREE.MathUtils.damp(rightLeg.rotation.y, 0, kLimb, dt);
+      rightLeg.rotation.z = THREE.MathUtils.damp(rightLeg.rotation.z, tRLz, kLimb, dt);
 
       headGroup.rotation.x = THREE.MathUtils.damp(
         headGroup.rotation.x,
@@ -2939,6 +2989,7 @@ export function createScoutRig(textures: TextureSet): ScoutRig {
       lHip: leftLeg,
       rHip: rightLeg,
     },
+    resetPoseState,
     updatePose,
     dispose: () => {
       geometries.forEach((g) => g.dispose());

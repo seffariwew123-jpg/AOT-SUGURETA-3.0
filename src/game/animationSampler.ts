@@ -462,6 +462,7 @@ export function buildRealScoutPoseParams(
     actionId === 'slideSpinRL';
 
   const isAir =
+    actionId === 'jump' ||
     actionId === 'odmFly' ||
     actionId === 'megadash' ||
     actionId.startsWith('freefall') ||
@@ -471,19 +472,23 @@ export function buildRealScoutPoseParams(
     dt,
     time,
     speed:
-      actionId === 'run'
-        ? 18
-        : actionId === 'odmFly'
-          ? 38
-          : actionId === 'megadash'
-            ? 56
-            : actionId === 'slide'
-              ? 22
-              : actionId === 'hop'
-                ? 8
-                : actionId.startsWith('crawl')
-                  ? 4
-                  : 0,
+      actionId === 'walk'
+        ? 8.5
+        : actionId === 'run'
+          ? 21
+          : actionId === 'jump'
+            ? 12
+            : actionId === 'odmFly'
+              ? 38
+              : actionId === 'megadash'
+                ? 56
+                : actionId === 'slide'
+                  ? 22
+                  : actionId === 'hop'
+                    ? 8
+                    : actionId.startsWith('crawl')
+                      ? 4
+                      : 0,
     grounded: !isAir,
     sliding: actionId === 'slide' || actionId.startsWith('slideSpin'),
     leftHooked: actionId === 'odmFly' || actionId === 'megadash',
@@ -492,8 +497,19 @@ export function buildRealScoutPoseParams(
     megadashing: actionId === 'megadash',
     dodgeTilt: 0,
     strafeInput: 0,
-    forwardInput: actionId === 'run' || actionId === 'odmFly' || actionId === 'megadash' ? 1 : 0,
-    verticalVel: actionId.startsWith('freefall') ? -30 : 0,
+    forwardInput:
+      actionId === 'walk' ||
+      actionId === 'run' ||
+      actionId === 'jump' ||
+      actionId === 'odmFly' ||
+      actionId === 'megadash'
+        ? 1
+        : 0,
+    verticalVel: actionId.startsWith('freefall')
+      ? -30
+      : actionId === 'jump'
+        ? 18 - p * 32
+        : 0,
     camPitch: 0,
     freeFall: actionId.startsWith('freefall'),
     freeFallDive: actionId === 'freefall_dive' ? 1.0 : actionId === 'freefall' ? 0.35 : 0,
@@ -503,7 +519,7 @@ export function buildRealScoutPoseParams(
     attackProgress: isAtk ? p : 0,
     reloading: actionId === 'reload',
     reloadProgress: actionId === 'reload' ? p : 0,
-    ejectAnim: actionId === 'ejectBlade' ? Math.sin(p * Math.PI) : 0,
+    ejectAnim: actionId === 'ejectBlade' ? p : 0,
     bladeSegments: 8,
     leftBladeSegments: 8,
     rightBladeSegments: 8,
@@ -534,7 +550,7 @@ export function buildRealScoutPoseParams(
     legsToppleDirX: 0,
     legsToppleDirZ: 1,
     showGear: true,
-    biteProgress: actionId === 'bite' ? Math.sin(p * Math.PI) : 0,
+    biteProgress: actionId === 'bite' ? p : 0,
     pilotMode: actionId === 'pilotPeek' ? 'peek' : actionId === 'pilotEmerge' ? 'emerge' : 'none',
     pilotPull: actionId === 'pilotEmerge' ? p : 0,
   };
@@ -642,6 +658,11 @@ export function captureRealKeyframes(
   const bones = getBonesForCharacter(char);
   const kfs: AnimKeyframe[] = [];
 
+  // Reset Scout rig pose state before capture so previous clips (freefall/spins/crawl) never poison keyframes!
+  if (char === 'human' && scoutRig) {
+    scoutRig.resetPoseState?.();
+  }
+
   // Warm up for an exact integer cycle on looping clips so phase settles cleanly without warping!
   const warmSteps = clip.loop ? 24 : 18;
   const warmDt = clip.loop ? clip.duration / warmSteps : 0.05;
@@ -699,6 +720,28 @@ export function captureRealKeyframes(
 }
 
 const STORAGE_KEY = 'aot_custom_animations_v2';
+export const CUSTOM_ANIMS_UPDATED_EVENT = 'aot-custom-anims-updated';
+
+let _overridesCache: Record<string, CustomAnimClip> | null = null;
+
+export function reloadCustomAnimationsCache(): Record<string, CustomAnimClip> {
+  _overridesCache = loadCustomAnimations();
+  return _overridesCache;
+}
+
+export function getCustomAnimationOverride(
+  character: AnimCharacterType,
+  actionId: string
+): CustomAnimClip | null {
+  if (!_overridesCache) {
+    _overridesCache = loadCustomAnimations();
+  }
+  const clip = _overridesCache[`${character}_${actionId}`];
+  if (!clip || !clip.keyframes || clip.keyframes.length === 0) {
+    return null;
+  }
+  return clip;
+}
 
 export function loadCustomAnimations(): Record<string, CustomAnimClip> {
   try {
@@ -711,12 +754,20 @@ export function loadCustomAnimations(): Record<string, CustomAnimClip> {
   }
 }
 
-export function saveCustomAnimations(overrides: Record<string, CustomAnimClip>): void {
+export function saveCustomAnimations(overrides: Record<string, CustomAnimClip>): boolean {
+  _overridesCache = overrides;
+  let persisted = false;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
-  } catch {
-    // ignore quota errors
+    persisted = true;
+  } catch (err) {
+    console.error('[AnimationStudio] Failed to save custom animations:', err);
+    persisted = false;
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(CUSTOM_ANIMS_UPDATED_EVENT));
+  }
+  return persisted;
 }
 
 export function clearCustomAnimation(clipId: string): Record<string, CustomAnimClip> {
@@ -729,6 +780,292 @@ export function clearCustomAnimation(clipId: string): Record<string, CustomAnimC
 export function getMergedAnimations(overrides: Record<string, CustomAnimClip>): CustomAnimClip[] {
   const defaults = createDefaultAnimationLibrary();
   return defaults.map((d) => (overrides[d.id] ? { ...overrides[d.id], isUserEdited: true } : d));
+}
+
+export function applyClipPoseToRig(
+  clip: CustomAnimClip,
+  time: number,
+  character: AnimCharacterType,
+  animJoints: Record<string, THREE.Object3D | undefined>,
+  blendAlpha = 1
+): void {
+  const dur = Math.max(0.05, clip.duration);
+  const t = clip.loop ? ((time % dur) + dur) % dur : Math.max(0, Math.min(dur, time));
+  const pose = sampleClipPose(clip, t, character);
+  const bones = getBonesForCharacter(character);
+  const deg2rad = Math.PI / 180;
+  const alpha = Math.max(0, Math.min(1, blendAlpha));
+  const wrapAngle = (from: number, to: number) =>
+    from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * alpha;
+  // Determine which bones actually have keyframes in this clip so we only override authored bones
+  const authoredBones = new Set<BoneTrackKey>();
+  for (const kf of clip.keyframes) {
+    for (const k of Object.keys(kf.bones) as BoneTrackKey[]) {
+      authoredBones.add(k);
+    }
+  }
+  for (const bm of bones) {
+    if (!authoredBones.has(bm.key)) continue;
+    const obj = animJoints[bm.key];
+    if (!obj) continue;
+    const tr = pose[bm.key];
+    if (!tr) continue;
+    const tx = tr.rx * deg2rad;
+    const ty = tr.ry * deg2rad;
+    const tz = tr.rz * deg2rad;
+    if (alpha >= 0.999) {
+      obj.rotation.set(tx, ty, tz);
+    } else {
+      obj.rotation.set(
+        wrapAngle(obj.rotation.x, tx),
+        wrapAngle(obj.rotation.y, ty),
+        wrapAngle(obj.rotation.z, tz)
+      );
+    }
+    if (bm.key === 'body') {
+      if (tr.px !== undefined && Math.abs(tr.px) > 0.0001) {
+        obj.position.x = alpha >= 0.999 ? tr.px : obj.position.x + (tr.px - obj.position.x) * alpha;
+      }
+      if (tr.py !== undefined && Math.abs(tr.py) > 0.0001) {
+        obj.position.y = alpha >= 0.999 ? tr.py : obj.position.y + (tr.py - obj.position.y) * alpha;
+      }
+      if (tr.pz !== undefined && Math.abs(tr.pz) > 0.0001) {
+        obj.position.z = alpha >= 0.999 ? tr.pz : obj.position.z + (tr.pz - obj.position.z) * alpha;
+      }
+    }
+  }
+}
+
+interface RigBoneSnap {
+  rx: number;
+  ry: number;
+  rz: number;
+  px: number;
+  py: number;
+  pz: number;
+}
+
+interface RigSmoothState {
+  lastClipId: string;
+  lastActionId: string;
+  lastDuration: number;
+  clipTime: number;
+  lastWrapped: number;
+  blendElapsed: number;
+  blendDur: number;
+  lastCallMs: number;
+  fromBones: Record<string, RigBoneSnap>;
+  currentBones: Record<string, RigBoneSnap>;
+}
+
+const _rigSmoothStates = new WeakMap<object, RigSmoothState>();
+
+function captureLiveJoints(
+  animJoints: Record<string, THREE.Object3D | undefined>,
+  bones: BoneMeta[]
+): Record<string, RigBoneSnap> {
+  const out: Record<string, RigBoneSnap> = {};
+  for (const bm of bones) {
+    const obj = animJoints[bm.key];
+    if (!obj) continue;
+    out[bm.key] = {
+      rx: obj.rotation.x,
+      ry: obj.rotation.y,
+      rz: obj.rotation.z,
+      px: obj.position.x,
+      py: obj.position.y,
+      pz: obj.position.z,
+    };
+  }
+  return out;
+}
+
+function isMatchingStrideSwap(prevAction: string, nextAction: string): boolean {
+  const a = new Set([prevAction, nextAction]);
+  return (
+    (a.has('walk') && a.has('run')) ||
+    (a.has('walk') && a.has('sprint_grab')) ||
+    (a.has('walk_combat') && a.has('sprint'))
+  );
+}
+
+export interface SmoothClipOptions {
+  /** Override playback time (seconds) for progress-driven actions like punches, kicks, jump, roar, formation. */
+  explicitTime?: number;
+  /** Crossfade duration in seconds when entering or switching to this clip. */
+  fadeDuration?: number;
+}
+
+/**
+ * Applies a saved custom animation clip with smoothstep crossfading from the rig's
+ * previous rendered pose (or live procedural pose when entering from an unedited action),
+ * plus gentle loop-seam blending so saved clips never snap on start or wrap.
+ */
+export function applyClipPoseToRigSmooth(
+  clip: CustomAnimClip,
+  dt: number,
+  character: AnimCharacterType,
+  animJoints: Record<string, THREE.Object3D | undefined>,
+  opts?: SmoothClipOptions
+): void {
+  const bones = getBonesForCharacter(character);
+  const dur = Math.max(0.05, clip.duration);
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const fadeDefault = opts?.explicitTime !== undefined ? 0.11 : 0.22;
+  const targetFade = Math.max(0.04, opts?.fadeDuration ?? fadeDefault);
+
+  let st = _rigSmoothStates.get(animJoints);
+  const isStaleGap = !st || nowMs - st.lastCallMs > 90;
+
+  if (!st) {
+    const live = captureLiveJoints(animJoints, bones);
+    st = {
+      lastClipId: clip.id,
+      lastActionId: clip.actionId,
+      lastDuration: dur,
+      clipTime: opts?.explicitTime ?? 0,
+      lastWrapped: 0,
+      blendElapsed: 0,
+      blendDur: targetFade,
+      lastCallMs: nowMs,
+      fromBones: live,
+      currentBones: { ...live },
+    };
+    _rigSmoothStates.set(animJoints, st);
+  } else if (isStaleGap) {
+    // Re-entering custom clip after procedural pose or studio pause: fade in from live pose!
+    const live = captureLiveJoints(animJoints, bones);
+    st.fromBones = live;
+    st.currentBones = { ...live };
+    st.lastClipId = clip.id;
+    st.lastActionId = clip.actionId;
+    st.lastDuration = dur;
+    st.clipTime = opts?.explicitTime ?? 0;
+    st.lastWrapped = 0;
+    st.blendElapsed = 0;
+    st.blendDur = targetFade;
+  } else if (clip.id !== st.lastClipId) {
+    const preservePhase =
+      opts?.explicitTime === undefined && isMatchingStrideSwap(st.lastActionId, clip.actionId);
+    const nextTime =
+      opts?.explicitTime !== undefined
+        ? opts.explicitTime
+        : preservePhase && st.lastDuration > 0.01
+          ? ((st.clipTime % st.lastDuration) / st.lastDuration) * dur
+          : 0;
+    st.fromBones = { ...st.currentBones };
+    // Ensure any newly authored bone not yet in currentBones seeds from live joint pose
+    const live = captureLiveJoints(animJoints, bones);
+    for (const k of Object.keys(live)) {
+      if (!st.fromBones[k]) st.fromBones[k] = live[k];
+    }
+    st.lastClipId = clip.id;
+    st.lastActionId = clip.actionId;
+    st.lastDuration = dur;
+    st.clipTime = nextTime;
+    st.lastWrapped = clip.loop ? ((nextTime % dur) + dur) % dur : Math.max(0, Math.min(dur, nextTime));
+    st.blendElapsed = 0;
+    st.blendDur = targetFade;
+  } else if (opts?.explicitTime !== undefined) {
+    // Progress-driven clip restarting from near 0 -> fade smoothly from last rendered pose!
+    if (opts.explicitTime < st.lastWrapped - dur * 0.35) {
+      st.fromBones = { ...st.currentBones };
+      st.blendElapsed = 0;
+      st.blendDur = targetFade;
+    }
+    st.clipTime = opts.explicitTime;
+  } else {
+    st.clipTime += safeDt;
+  }
+
+  st.lastCallMs = nowMs;
+
+  const rawTime = opts?.explicitTime !== undefined ? opts.explicitTime : st.clipTime;
+  const wrappedT = clip.loop ? ((rawTime % dur) + dur) % dur : Math.max(0, Math.min(dur, rawTime));
+
+  // If a looping clip wraps around, apply a gentle mini crossfade so unclosed loop seams never pop!
+  if (
+    clip.loop &&
+    opts?.explicitTime === undefined &&
+    !isStaleGap &&
+    st.blendElapsed >= st.blendDur &&
+    wrappedT < st.lastWrapped - dur * 0.25
+  ) {
+    st.fromBones = { ...st.currentBones };
+    st.blendElapsed = 0;
+    st.blendDur = 0.1;
+  }
+  st.lastWrapped = wrappedT;
+
+  st.blendElapsed = Math.min(st.blendDur, st.blendElapsed + safeDt);
+  const rawFrac = st.blendDur > 0.001 ? Math.min(1, st.blendElapsed / st.blendDur) : 1;
+  const w = rawFrac * rawFrac * (3 - 2 * rawFrac); // Smooth ease-in / ease-out!
+
+  const pose = sampleClipPose(clip, wrappedT, character);
+  const deg2rad = Math.PI / 180;
+  const wrapAngle = (from: number, to: number) =>
+    from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * w;
+
+  const authoredBones = new Set<BoneTrackKey>();
+  for (const kf of clip.keyframes) {
+    for (const k of Object.keys(kf.bones) as BoneTrackKey[]) {
+      authoredBones.add(k);
+    }
+  }
+
+  for (const bm of bones) {
+    const obj = animJoints[bm.key];
+    if (!obj) continue;
+    if (!authoredBones.has(bm.key)) {
+      st.currentBones[bm.key] = {
+        rx: obj.rotation.x,
+        ry: obj.rotation.y,
+        rz: obj.rotation.z,
+        px: obj.position.x,
+        py: obj.position.y,
+        pz: obj.position.z,
+      };
+      continue;
+    }
+    const tr = pose[bm.key];
+    if (!tr) continue;
+    const from = st.fromBones[bm.key] ?? {
+      rx: obj.rotation.x,
+      ry: obj.rotation.y,
+      rz: obj.rotation.z,
+      px: obj.position.x,
+      py: obj.position.y,
+      pz: obj.position.z,
+    };
+    const tx = tr.rx * deg2rad;
+    const ty = tr.ry * deg2rad;
+    const tz = tr.rz * deg2rad;
+
+    const fx = w >= 0.999 ? tx : wrapAngle(from.rx, tx);
+    const fy = w >= 0.999 ? ty : wrapAngle(from.ry, ty);
+    const fz = w >= 0.999 ? tz : wrapAngle(from.rz, tz);
+    obj.rotation.set(fx, fy, fz);
+
+    let px = obj.position.x;
+    let py = obj.position.y;
+    let pz = obj.position.z;
+    if (bm.key === 'body') {
+      if (tr.px !== undefined && Math.abs(tr.px) > 0.0001) {
+        px = w >= 0.999 ? tr.px : from.px + (tr.px - from.px) * w;
+        obj.position.x = px;
+      }
+      if (tr.py !== undefined && Math.abs(tr.py) > 0.0001) {
+        py = w >= 0.999 ? tr.py : from.py + (tr.py - from.py) * w;
+        obj.position.y = py;
+      }
+      if (tr.pz !== undefined && Math.abs(tr.pz) > 0.0001) {
+        pz = w >= 0.999 ? tr.pz : from.pz + (tr.pz - from.pz) * w;
+        obj.position.z = pz;
+      }
+    }
+    st.currentBones[bm.key] = { rx: fx, ry: fy, rz: fz, px, py, pz };
+  }
 }
 
 function easeInOut(t: number): number {
@@ -920,4 +1257,118 @@ export function deleteKeyframesBulk(
     })
     .filter((k) => Object.keys(k.bones).length > 0);
   return { ...clip, keyframes: nextKfs, isUserEdited: true, updatedAt: Date.now() };
+}
+
+export interface CopiedKeyframeItem {
+  bone: BoneTrackKey;
+  dt: number; // relative offset from earliest copied keyframe
+  value: BoneTransform;
+}
+
+/** Paste copied keyframes anchored at targetTime (auto-extending clip duration if needed, up to 10s). */
+export function pasteKeyframesAtTime(
+  clip: CustomAnimClip,
+  items: CopiedKeyframeItem[],
+  targetTime: number,
+  character: AnimCharacterType
+): { clip: CustomAnimClip; pastedIds: Array<{ bone: BoneTrackKey; time: number }> } {
+  if (items.length === 0) return { clip, pastedIds: [] };
+  const validBones = new Set(getBonesForCharacter(character).map((b) => b.key));
+  const eps = 0.015;
+  const nextKfs = clip.keyframes.map((k) => ({ time: k.time, bones: { ...k.bones } }));
+  const pastedIds: Array<{ bone: BoneTrackKey; time: number }> = [];
+  let maxTime = clip.duration;
+
+  for (const item of items) {
+    if (!validBones.has(item.bone)) continue;
+    const rawT = Math.max(0, Math.min(10, targetTime + item.dt));
+    const snapped = Math.round(rawT * 30) / 30;
+    if (snapped > maxTime) maxTime = snapped;
+    const idx = nextKfs.findIndex((k) => Math.abs(k.time - snapped) <= eps);
+    if (idx >= 0) {
+      nextKfs[idx].bones[item.bone] = { ...item.value };
+      pastedIds.push({ bone: item.bone, time: nextKfs[idx].time });
+    } else {
+      nextKfs.push({ time: snapped, bones: { [item.bone]: { ...item.value } } });
+      pastedIds.push({ bone: item.bone, time: snapped });
+    }
+  }
+  nextKfs.sort((a, b) => a.time - b.time);
+  return {
+    clip: {
+      ...clip,
+      duration: Math.max(clip.duration, Math.round(maxTime * 100) / 100),
+      keyframes: nextKfs,
+      isUserEdited: true,
+      updatedAt: Date.now(),
+    },
+    pastedIds,
+  };
+}
+
+/** Atomically move multiple keyframes from their original timestamps to new timestamps (snapped to 30fps). */
+export function moveKeyframesBulk(
+  clip: CustomAnimClip,
+  moves: Array<{ bone: BoneTrackKey; fromTime: number; toTime: number }>
+): { clip: CustomAnimClip; newIds: Array<{ bone: BoneTrackKey; time: number }> } {
+  if (moves.length === 0) return { clip, newIds: [] };
+  const eps = 0.015;
+  const extracted: Array<{ bone: BoneTrackKey; toTime: number; value: BoneTransform }> = [];
+  const nextKfs = clip.keyframes.map((k) => ({ time: k.time, bones: { ...k.bones } }));
+
+  // First extract all moving bone keys so swaps/overlaps never destroy data
+  for (const m of moves) {
+    const idx = nextKfs.findIndex((k) => Math.abs(k.time - m.fromTime) <= eps && Boolean(k.bones[m.bone]));
+    if (idx >= 0) {
+      const val = nextKfs[idx].bones[m.bone]!;
+      extracted.push({ bone: m.bone, toTime: Math.max(0, Math.min(clip.duration, Math.round(m.toTime * 30) / 30)), value: { ...val } });
+      delete nextKfs[idx].bones[m.bone];
+    }
+  }
+  const cleaned = nextKfs.filter((k) => Object.keys(k.bones).length > 0);
+  const newIds: Array<{ bone: BoneTrackKey; time: number }> = [];
+
+  for (const ex of extracted) {
+    const idx = cleaned.findIndex((k) => Math.abs(k.time - ex.toTime) <= eps);
+    if (idx >= 0) {
+      cleaned[idx].bones[ex.bone] = ex.value;
+      newIds.push({ bone: ex.bone, time: cleaned[idx].time });
+    } else {
+      cleaned.push({ time: ex.toTime, bones: { [ex.bone]: ex.value } });
+      newIds.push({ bone: ex.bone, time: ex.toTime });
+    }
+  }
+  cleaned.sort((a, b) => a.time - b.time);
+  return {
+    clip: { ...clip, keyframes: cleaned, isUserEdited: true, updatedAt: Date.now() },
+    newIds,
+  };
+}
+
+/** Copy all keyframes, duration, and loop flag from sourceClip onto targetClip (filtering to bones valid on target character). */
+export function copyClipContentToTarget(
+  sourceClip: CustomAnimClip,
+  targetClip: CustomAnimClip
+): CustomAnimClip {
+  const validBones = new Set(getBonesForCharacter(targetClip.character).map((b) => b.key));
+  const copiedKfs: AnimKeyframe[] = sourceClip.keyframes
+    .map((k) => {
+      const bones: Partial<Record<BoneTrackKey, BoneTransform>> = {};
+      for (const bk of Object.keys(k.bones) as BoneTrackKey[]) {
+        if (validBones.has(bk) && k.bones[bk]) {
+          bones[bk] = { ...k.bones[bk]! };
+        }
+      }
+      return { time: k.time, bones };
+    })
+    .filter((k) => Object.keys(k.bones).length > 0);
+
+  return {
+    ...targetClip,
+    duration: sourceClip.duration,
+    loop: sourceClip.loop,
+    keyframes: copiedKfs,
+    isUserEdited: true,
+    updatedAt: Date.now(),
+  };
 }

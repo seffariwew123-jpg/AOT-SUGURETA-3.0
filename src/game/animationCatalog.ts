@@ -122,7 +122,9 @@ export function clipMatchesCategory(
       a.startsWith('limp') ||
       a === 'tripping' ||
       a.startsWith('freefall') ||
+      a === 'walk' ||
       a === 'run' ||
+      a === 'jump' ||
       a === 'odmFly' ||
       a === 'megadash' ||
       a === 'slide' ||
@@ -224,21 +226,23 @@ export function createDefaultAnimationLibrary(): CustomAnimClip[] {
 
   const humanClips: CustomAnimClip[] = [
     makeClip('human', 'idle', 'الوقوف (Idle)', 'move', 2.86, true),
-    makeClip('human', 'run', 'الجري', 'move', 0.5, true),
+    makeClip('human', 'walk', 'المشي', 'move', 0.92, true),
+    makeClip('human', 'run', 'الركض', 'move', 0.53, true),
+    makeClip('human', 'jump', 'القفز', 'move', 0.9, false),
     makeClip('human', 'odmFly', 'الطيران بالخطاف (ODM)', 'move', 1.2, true),
     makeClip('human', 'megadash', 'الاندفاع الفائق (Mega Dash)', 'move', 1.0, true),
-    makeClip('human', 'hop', 'القفز بساق واحدة', 'move', 0.95, true),
+    makeClip('human', 'hop', 'القفز بساق واحدة', 'move', 0.77, true),
     makeClip('human', 'freefall', 'السقوط الحر', 'move', 1.4, true),
     makeClip('human', 'freefall_dive', 'السقوط الحر السريع (انقضاض)', 'move', 1.4, true),
     makeClip('human', 'slide', 'التزحلق الأرضي', 'move', 1.0, true),
     makeClip('human', 'ground1', 'الضربة الأولى', 'combat', 0.45, false),
     makeClip('human', 'ground2', 'الضربة الثانية', 'combat', 0.45, false),
-    makeClip('human', 'ground3', 'الضربة الثالثة (المزدوجة)', 'combat', 0.55, false),
-    makeClip('human', 'airHorizLR', 'ضربة هوائية (يسار ← يمين)', 'combat', 0.5, false),
-    makeClip('human', 'airHorizRL', 'ضربة هوائية (يمين ← يسار)', 'combat', 0.5, false),
-    makeClip('human', 'airVert', 'ضربة هوائية عمودية', 'combat', 0.5, false),
-    makeClip('human', 'slideSpinLR', 'ضربة دائرية بالانزلاق (L)', 'combat', 0.65, false),
-    makeClip('human', 'slideSpinRL', 'ضربة دائرية بالانزلاق (R)', 'combat', 0.65, false),
+    makeClip('human', 'ground3', 'الضربة الثالثة (المزدوجة)', 'combat', 0.85, false),
+    makeClip('human', 'airHorizLR', 'ضربة هوائية (يسار ← يمين)', 'combat', 1.0, false),
+    makeClip('human', 'airHorizRL', 'ضربة هوائية (يمين ← يسار)', 'combat', 1.0, false),
+    makeClip('human', 'airVert', 'ضربة هوائية عمودية', 'combat', 1.0, false),
+    makeClip('human', 'slideSpinLR', 'ضربة دائرية بالانزلاق (L)', 'combat', 1.0, false),
+    makeClip('human', 'slideSpinRL', 'ضربة دائرية بالانزلاق (R)', 'combat', 1.0, false),
     makeClip('human', 'reload', 'إعادة تعبئة الشفرات', 'ability', 0.9, false),
     makeClip('human', 'ejectBlade', 'رمي الشفرة المستهلكة', 'ability', 0.65, false),
     makeClip('human', 'spearAim', 'التصويب برمح الرعد', 'ability', 1.2, true),
@@ -246,8 +250,8 @@ export function createDefaultAnimationLibrary(): CustomAnimClip[] {
     makeClip('human', 'bite', 'عض اليد (التحول)', 'ability', 1.2, false),
     makeClip('human', 'pilotPeek', 'الاطلالة من قفا العملاق (G)', 'state', 1.6, true),
     makeClip('human', 'pilotEmerge', 'الخروج من قفا العملاق', 'state', 1.4, false),
-    makeClip('human', 'crawl', 'الزحف (مصاب)', 'crawl', 1.6, true),
-    makeClip('human', 'crawl_fatal', 'الزحف الحرج (فقدان أسفل الجذع)', 'crawl', 1.8, true),
+    makeClip('human', 'crawl', 'الزحف (مصاب)', 'crawl', 1.21, true),
+    makeClip('human', 'crawl_fatal', 'الزحف الحرج (فقدان أسفل الجذع)', 'crawl', 1.21, true),
     makeClip('human', 'death', 'الموت', 'state', 1.6, false),
   ];
 

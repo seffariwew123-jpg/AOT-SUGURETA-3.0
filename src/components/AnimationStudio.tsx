@@ -1,12 +1,16 @@
 import {
   Bone,
+  Box,
   CheckSquare,
   ChevronLeft,
+  ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
-  Download,
+  Copy,
   FlipHorizontal2,
+  Globe,
   KeyRound,
+  Layers,
   Move,
   Pause,
   Play,
@@ -34,6 +38,7 @@ import {
   AnimKeyframe,
   BoneTrackKey,
   BoneTransform,
+  CopiedKeyframeItem,
   CustomAnimClip,
   ZERO_BONE,
   buildRealScoutPoseParams,
@@ -42,12 +47,15 @@ import {
   clearCustomAnimation,
   clipMatchesCategory,
   closeLoopKeyframes,
+  copyClipContentToTarget,
   deleteKeyframeBone,
   deleteKeyframesBulk,
   getBonesForCharacter,
   getMergedAnimations,
   loadCustomAnimations,
   mirrorPoseLR,
+  moveKeyframesBulk,
+  pasteKeyframesAtTime,
   sampleClipPose,
   saveCustomAnimations,
   upsertFullPoseKeyframe,
@@ -109,6 +117,29 @@ interface MarqueeBox {
   additive: boolean;
   baseSelected: Set<string>;
 }
+interface BoneDragStart {
+  key: BoneTrackKey;
+  obj: THREE.Object3D;
+  startRot: THREE.Euler;
+  startPos: THREE.Vector3;
+  startWorldQuat: THREE.Quaternion;
+  startWorldPos: THREE.Vector3;
+  parentWorldQuatInv: THREE.Quaternion;
+  parentWorldMatInv: THREE.Matrix4;
+  prevVal: BoneTransform;
+}
+interface KfDragState {
+  startX: number;
+  baseClip: CustomAnimClip;
+  baseWasEdited: boolean;
+  items: Array<{ bone: BoneTrackKey; fromTime: number }>;
+  anchorBone: BoneTrackKey;
+  anchorTime: number;
+  moved: boolean;
+  lastDeltaFrames: number;
+  additive: boolean;
+  isSummary?: boolean;
+}
 
 function getCameraPresetForChar(
   char: AnimCharacterType,
@@ -133,12 +164,18 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
   const [clipSearch, setClipSearch] = useState('');
   const [selectedClipId, setSelectedClipId] = useState<string>(`${initialTitanType}_idle`);
   const [selectedBone, setSelectedBone] = useState<BoneTrackKey>('rShoulder');
+  const [selectedBones, setSelectedBones] = useState<BoneTrackKey[]>(['rShoulder']);
   const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [showBones, setShowBones] = useState(true);
   const [gizmoMode, setGizmoMode] = useState<'rotate' | 'translate'>('rotate');
+  const [gizmoSpace, setGizmoSpace] = useState<'local' | 'world'>('local');
   const [copiedPose, setCopiedPose] = useState<Record<BoneTrackKey, BoneTransform> | null>(null);
+  const [copiedKeyframes, setCopiedKeyframes] = useState<CopiedKeyframeItem[]>([]);
+  const [fullCopiedClip, setFullCopiedClip] = useState<CustomAnimClip | null>(null);
+  const [showFullCopyMenu, setShowFullCopyMenu] = useState(false);
+  const [kfDragBadge, setKfDragBadge] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [autoKey, setAutoKey] = useState(true);
   // Real captured keyframes baked directly from the active rig's live updatePose()!
@@ -158,7 +195,12 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
   const tracksGridRef = useRef<HTMLDivElement | null>(null);
   const isScrubbingRef = useRef(false);
   const isGizmoDraggingRef = useRef(false);
+  const gizmoDidChangeRef = useRef(false);
   const gizmoDragSnapshotRef = useRef<HistoryEntry | null>(null);
+  const gizmoBoneStartsRef = useRef<BoneDragStart[]>([]);
+  const kfDragRef = useRef<KfDragState | null>(null);
+  const copiedKeyframesRef = useRef<CopiedKeyframeItem[]>([]);
+  const selectedKeysRef = useRef<Set<string>>(new Set());
   const lastSliderUndoAtRef = useRef(0);
   const marqueeRef = useRef<MarqueeBox | null>(null);
   const overridesRef = useRef(overrides);
@@ -182,10 +224,21 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
   const timeRef = useRef(currentTime);
   const charRef = useRef(activeChar);
   const selectedBoneRef = useRef(selectedBone);
+  const selectedBonesRef = useRef<BoneTrackKey[]>(selectedBones);
   const showBonesRef = useRef(showBones);
   const gizmoModeRef = useRef(gizmoMode);
+  const gizmoSpaceRef = useRef(gizmoSpace);
   const autoKeyRef = useRef(autoKey);
   const livePoseRef = useRef<Record<BoneTrackKey, BoneTransform>>({} as Record<BoneTrackKey, BoneTransform>);
+  const wasPlayingRef = useRef(false);
+  const rigTickRef = useRef(0);
+  const appliedStateRef = useRef<{
+    clipId: string;
+    char: AnimCharacterType;
+    time: number;
+    edited: boolean;
+    rigTick: number;
+  } | null>(null);
 
   const toast = useCallback((msg: string) => {
     setStatusMsg(msg);
@@ -240,11 +293,17 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     selectedBoneRef.current = selectedBone;
   }, [selectedBone]);
   useEffect(() => {
+    selectedBonesRef.current = selectedBones;
+  }, [selectedBones]);
+  useEffect(() => {
     showBonesRef.current = showBones;
   }, [showBones]);
   useEffect(() => {
     gizmoModeRef.current = gizmoMode;
   }, [gizmoMode]);
+  useEffect(() => {
+    gizmoSpaceRef.current = gizmoSpace;
+  }, [gizmoSpace]);
   useEffect(() => {
     autoKeyRef.current = autoKey;
   }, [autoKey]);
@@ -260,6 +319,16 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
   useEffect(() => {
     marqueeRef.current = marquee;
   }, [marquee]);
+  useEffect(() => {
+    copiedKeyframesRef.current = copiedKeyframes;
+  }, [copiedKeyframes]);
+  useEffect(() => {
+    selectedKeysRef.current = selectedKeys;
+  }, [selectedKeys]);
+  useEffect(() => {
+    rigTickRef.current = rigTick;
+    appliedStateRef.current = null;
+  }, [rigTick]);
 
   // Whenever activeChar or activeClip changes (and it's unedited), capture REAL live keyframes from the rig!
   useEffect(() => {
@@ -269,16 +338,21 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     const sRig = scoutRigRef.current;
     if (activeChar === 'human' ? !sRig : !tRig) return;
 
-    const captured = captureRealKeyframes(activeChar, activeClip, tRig, sRig, activeClip.loop ? 17 : 13);
+    const isFastSpin =
+      activeChar === 'human' &&
+      (activeClip.actionId.startsWith('airHoriz') ||
+        activeClip.actionId === 'airVert' ||
+        activeClip.actionId.startsWith('slideSpin'));
+    const sampleCount = isFastSpin ? 33 : activeClip.loop ? 17 : 13;
+
+    const captured = captureRealKeyframes(activeChar, activeClip, tRig, sRig, sampleCount);
     if (captured.length > 0) {
       setBakedKeyframes((prev) => ({ ...prev, [activeClip.id]: captured }));
     }
-    // Re-warm at current time
     if (activeChar === 'human' && sRig) {
-      sRig.updatePose(buildRealScoutPoseParams(activeClip.actionId, timeRef.current, activeClip.duration, 0.016));
-    } else if (tRig && activeChar !== 'human') {
-      tRig.updatePose(buildRealTitanPoseParams(activeClip.actionId, activeChar, timeRef.current, activeClip.duration, 0.016));
+      sRig.resetPoseState?.();
     }
+    appliedStateRef.current = null;
   }, [activeChar, activeClip, bakedKeyframes, rigTick]);
 
   const cloneClip = (c: CustomAnimClip): CustomAnimClip => ({
@@ -311,11 +385,14 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
           lastSliderUndoAtRef.current = 0;
         }
       }
-      setOverrides((prev) => {
-        const updated = { ...prev, [next.id]: { ...next, isUserEdited: true } };
-        saveCustomAnimations(updated);
-        return updated;
-      });
+      const updated = {
+        ...overridesRef.current,
+        [next.id]: { ...next, isUserEdited: true, updatedAt: Date.now() },
+      };
+      overridesRef.current = updated;
+      saveCustomAnimations(updated);
+      setOverrides(updated);
+      appliedStateRef.current = null;
     },
     [pushUndoEntry]
   );
@@ -334,17 +411,17 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     };
     setUndoStacks((prev) => ({ ...prev, [id]: stack.slice(0, -1) }));
     setRedoStacks((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), currentSnapshot].slice(-MAX_HISTORY) }));
-    setOverrides((prev) => {
-      const updated = { ...prev };
-      if (entry.wasEdited) {
-        updated[id] = { ...entry.clip, isUserEdited: true };
-      } else {
-        delete updated[id];
-      }
-      saveCustomAnimations(updated);
-      return updated;
-    });
+    const updated = { ...overridesRef.current };
+    if (entry.wasEdited) {
+      updated[id] = { ...entry.clip, isUserEdited: true };
+    } else {
+      delete updated[id];
+    }
+    overridesRef.current = updated;
+    saveCustomAnimations(updated);
+    setOverrides(updated);
     setSelectedKeys(new Set());
+    appliedStateRef.current = null;
     toast('تم التراجع (Undo)');
   }, [toast, undoStacks]);
 
@@ -359,17 +436,17 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     };
     setRedoStacks((prev) => ({ ...prev, [id]: stack.slice(0, -1) }));
     setUndoStacks((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), currentSnapshot].slice(-MAX_HISTORY) }));
-    setOverrides((prev) => {
-      const updated = { ...prev };
-      if (entry.wasEdited) {
-        updated[id] = { ...entry.clip, isUserEdited: true };
-      } else {
-        delete updated[id];
-      }
-      saveCustomAnimations(updated);
-      return updated;
-    });
+    const updated = { ...overridesRef.current };
+    if (entry.wasEdited) {
+      updated[id] = { ...entry.clip, isUserEdited: true };
+    } else {
+      delete updated[id];
+    }
+    overridesRef.current = updated;
+    saveCustomAnimations(updated);
+    setOverrides(updated);
     setSelectedKeys(new Set());
+    appliedStateRef.current = null;
     toast('تمت الإعادة (Redo)');
   }, [redoStacks, toast]);
 
@@ -388,14 +465,22 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
 
   const handleSelectChar = useCallback(
     (char: AnimCharacterType) => {
+      setPlaying(false);
       setActiveChar(char);
       setCatFilter('all');
       setSelectedClipId(`${char}_idle`);
       setCurrentTime(0);
       timeRef.current = 0;
+      appliedStateRef.current = null;
       const validBones = getBonesForCharacter(char);
-      if (!validBones.some((b) => b.key === selectedBone)) {
+      const validSet = new Set(validBones.map((b) => b.key));
+      const nextList = selectedBonesRef.current.filter((k) => validSet.has(k));
+      if (nextList.length > 0) {
+        setSelectedBones(nextList);
+        if (!validSet.has(selectedBone)) setSelectedBone(nextList[nextList.length - 1]);
+      } else {
         setSelectedBone('rShoulder');
+        setSelectedBones(['rShoulder']);
       }
       setSelectedKeys(new Set());
       jumpCamera('front', char);
@@ -403,34 +488,86 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     [jumpCamera, selectedBone]
   );
 
+  const selectBone = useCallback((bone: BoneTrackKey, additive = false) => {
+    if (!additive) {
+      setSelectedBone(bone);
+      setSelectedBones([bone]);
+      selectedBoneRef.current = bone;
+      selectedBonesRef.current = [bone];
+      return;
+    }
+    const prev = selectedBonesRef.current;
+    if (prev.includes(bone)) {
+      if (prev.length <= 1) return;
+      const next = prev.filter((k) => k !== bone);
+      const nextPrimary = selectedBoneRef.current === bone ? next[next.length - 1] : selectedBoneRef.current;
+      selectedBonesRef.current = next;
+      selectedBoneRef.current = nextPrimary;
+      setSelectedBones(next);
+      setSelectedBone(nextPrimary);
+    } else {
+      const next = [...prev, bone];
+      selectedBonesRef.current = next;
+      selectedBoneRef.current = bone;
+      setSelectedBones(next);
+      setSelectedBone(bone);
+    }
+  }, []);
+
   const handleSelectClip = useCallback((clip: CustomAnimClip) => {
     setSelectedClipId(clip.id);
     setSelectedKeys(new Set());
     setCurrentTime(0);
     timeRef.current = 0;
     setPlaying(false);
+    appliedStateRef.current = null;
   }, []);
 
   const handleBoneSlider = useCallback(
     (axis: 'rx' | 'ry' | 'rz' | 'px' | 'py' | 'pz', value: number) => {
       setPlaying(false);
-      const cur = currentPose[selectedBone] ?? ZERO_BONE;
-      const nextVal: BoneTransform = { ...cur, [axis]: value };
-      livePoseRef.current = { ...livePoseRef.current, [selectedBone]: nextVal };
-      if (autoKey) {
-        updateClip(upsertKeyframeBone(activeClip, currentTime, selectedBone, nextVal), {
-          coalesceSlider: true,
-        });
+      const targets = selectedBones.length > 0 ? selectedBones : [selectedBone];
+      const primaryCur = currentPose[selectedBone] ?? ZERO_BONE;
+      const isPos = axis === 'px' || axis === 'py' || axis === 'pz';
+      const pIdx = axis === 'px' ? 0 : axis === 'py' ? 1 : 2;
+      const primaryBase = isPos
+        ? (primaryCur[axis] ?? boneRestPosRef.current.get(selectedBone)?.[pIdx] ?? 0)
+        : primaryCur[axis];
+      const delta = value - primaryBase;
+
+      const nextLive = { ...livePoseRef.current };
+      let nextClip = activeClip;
+      for (const bk of targets) {
+        const cur = currentPose[bk] ?? ZERO_BONE;
+        const base = isPos
+          ? (cur[axis] ?? boneRestPosRef.current.get(bk)?.[pIdx] ?? 0)
+          : cur[axis];
+        const rawNext = bk === selectedBone ? value : base + delta;
+        const nextAxisVal = isPos ? round2(rawNext) : THREE.MathUtils.clamp(round1(rawNext), -180, 180);
+        const nextVal: BoneTransform = { ...cur, [axis]: nextAxisVal };
+        nextLive[bk] = nextVal;
+        nextClip = upsertKeyframeBone(nextClip, currentTime, bk, nextVal);
       }
+      livePoseRef.current = nextLive;
+      updateClip(nextClip, { coalesceSlider: true });
     },
-    [activeClip, autoKey, currentPose, currentTime, selectedBone, updateClip]
+    [activeClip, currentPose, currentTime, selectedBone, selectedBones, updateClip]
   );
 
   const handleInsertKey = useCallback(() => {
-    const val = livePoseRef.current[selectedBone] ?? currentPose[selectedBone] ?? ZERO_BONE;
-    updateClip(upsertKeyframeBone(activeClip, currentTime, selectedBone, val));
-    toast(`تم حفظ مفتاح ${bonesMeta.find((b) => b.key === selectedBone)?.label ?? selectedBone}`);
-  }, [activeClip, bonesMeta, currentPose, currentTime, selectedBone, toast, updateClip]);
+    const targets = selectedBones.length > 0 ? selectedBones : [selectedBone];
+    let nextClip = activeClip;
+    for (const bk of targets) {
+      const val = livePoseRef.current[bk] ?? currentPose[bk] ?? ZERO_BONE;
+      nextClip = upsertKeyframeBone(nextClip, currentTime, bk, val);
+    }
+    updateClip(nextClip);
+    if (targets.length > 1) {
+      toast(`تم حفظ مفتاح لـ ${targets.length} عظام`);
+    } else {
+      toast(`تم حفظ مفتاح ${bonesMeta.find((b) => b.key === selectedBone)?.label ?? selectedBone}`);
+    }
+  }, [activeClip, bonesMeta, currentPose, currentTime, selectedBone, selectedBones, toast, updateClip]);
 
   const handleKeyAllBones = useCallback(() => {
     updateClip(upsertFullPoseKeyframe(activeClip, currentTime, livePoseRef.current));
@@ -466,20 +603,31 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       handleDeleteSelectedKeys();
       return;
     }
-    const next = deleteKeyframeBone(activeClip, currentTime, selectedBone);
+    const targets = selectedBones.length > 0 ? selectedBones : [selectedBone];
+    let next = activeClip;
+    for (const bk of targets) {
+      next = deleteKeyframeBone(next, currentTime, bk);
+    }
     updateClip(next);
-    toast('تم حذف المفتاح من هذا الإطار');
-  }, [activeClip, currentTime, handleDeleteSelectedKeys, selectedBone, selectedKeys.size, toast, updateClip]);
+    toast(targets.length > 1 ? `تم حذف مفاتيح ${targets.length} عظام` : 'تم حذف المفتاح من هذا الإطار');
+  }, [activeClip, currentTime, handleDeleteSelectedKeys, selectedBone, selectedBones, selectedKeys.size, toast, updateClip]);
 
   const handleResetBone = useCallback(() => {
     setPlaying(false);
-    const rest = boneRestPosRef.current.get(selectedBone);
-    const z: BoneTransform = rest
-      ? { rx: 0, ry: 0, rz: 0, px: rest[0], py: rest[1], pz: rest[2] }
-      : { rx: 0, ry: 0, rz: 0, py: 0 };
-    livePoseRef.current = { ...livePoseRef.current, [selectedBone]: z };
-    updateClip(upsertKeyframeBone(activeClip, currentTime, selectedBone, z));
-  }, [activeClip, currentTime, selectedBone, updateClip]);
+    const targets = selectedBones.length > 0 ? selectedBones : [selectedBone];
+    const nextLive = { ...livePoseRef.current };
+    let nextClip = activeClip;
+    for (const bk of targets) {
+      const rest = boneRestPosRef.current.get(bk);
+      const z: BoneTransform = rest
+        ? { rx: 0, ry: 0, rz: 0, px: rest[0], py: rest[1], pz: rest[2] }
+        : { rx: 0, ry: 0, rz: 0, py: 0 };
+      nextLive[bk] = z;
+      nextClip = upsertKeyframeBone(nextClip, currentTime, bk, z);
+    }
+    livePoseRef.current = nextLive;
+    updateClip(nextClip);
+  }, [activeClip, currentTime, selectedBone, selectedBones, updateClip]);
 
   const handleMirrorPose = useCallback(() => {
     setPlaying(false);
@@ -512,6 +660,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       pushUndoEntry(activeClip.id, { clip: cloneClip(activeClip), wasEdited: true });
     }
     const nextOv = clearCustomAnimation(activeClip.id);
+    overridesRef.current = nextOv;
     setOverrides(nextOv);
     setBakedKeyframes((prev) => {
       const copy = { ...prev };
@@ -522,25 +671,183 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     setCurrentTime(0);
     timeRef.current = 0;
     setPlaying(false);
+    appliedStateRef.current = null;
     toast('تمت استعادة الحركة الحقيقية من اللعبة');
   }, [activeClip, pushUndoEntry, toast]);
 
-  const handleSaveAll = useCallback(() => {
-    saveCustomAnimations(overrides);
-    toast('تم حفظ جميع التعديلات');
-  }, [overrides, toast]);
+  const handleCopyKeyframes = useCallback(() => {
+    const clip = activeClipRef.current;
+    const sel = selectedKeysRef.current;
+    const eps = 0.015;
+    const gathered: Array<{ bone: BoneTrackKey; time: number; value: BoneTransform }> = [];
 
-  const handleExportJson = useCallback(() => {
-    const payload = { [activeClip.id]: activeClip };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeClip.id}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast(`تم تصدير: ${activeClip.name}`);
-  }, [activeClip, toast]);
+    if (sel.size > 0) {
+      sel.forEach((id) => {
+        const parsed = parseKfId(id);
+        if (!parsed) return;
+        const kf = clip.keyframes.find((k) => Math.abs(k.time - parsed.time) <= eps);
+        const val = kf?.bones[parsed.bone];
+        if (kf && val) {
+          gathered.push({ bone: parsed.bone, time: kf.time, value: { ...val } });
+        }
+      });
+    } else {
+      // Fallback: copy current frame's keys (or full live pose at current playhead)
+      const kfAtHead = clip.keyframes.find((k) => Math.abs(k.time - timeRef.current) <= 0.025);
+      if (kfAtHead) {
+        for (const bk of Object.keys(kfAtHead.bones) as BoneTrackKey[]) {
+          const val = kfAtHead.bones[bk];
+          if (val) gathered.push({ bone: bk, time: kfAtHead.time, value: { ...val } });
+        }
+      } else {
+        for (const bm of getBonesForCharacter(charRef.current)) {
+          const val = livePoseRef.current[bm.key] ?? ZERO_BONE;
+          gathered.push({ bone: bm.key, time: timeRef.current, value: { ...val } });
+        }
+      }
+    }
+
+    if (gathered.length === 0) {
+      toast('لا توجد مفاتيح للنسخ');
+      return;
+    }
+    const minT = Math.min(...gathered.map((g) => g.time));
+    const items: CopiedKeyframeItem[] = gathered.map((g) => ({
+      bone: g.bone,
+      dt: Math.max(0, Math.round((g.time - minT) * 30) / 30),
+      value: g.value,
+    }));
+    setCopiedKeyframes(items);
+    copiedKeyframesRef.current = items;
+    toast(`تم نسخ ${items.length} مفتاح (Ctrl+V للصق)`);
+  }, [toast]);
+
+  const handlePasteKeyframes = useCallback(() => {
+    const items = copiedKeyframesRef.current;
+    if (items.length === 0) {
+      toast('انسخ مفاتيح أولاً بـ Ctrl+C');
+      return;
+    }
+    setPlaying(false);
+    const clip = activeClipRef.current;
+    const { clip: nextClip, pastedIds } = pasteKeyframesAtTime(
+      clip,
+      items,
+      timeRef.current,
+      charRef.current
+    );
+    updateClip(nextClip);
+    const newSel = new Set(pastedIds.map((p) => makeKfId(p.bone, p.time)));
+    setSelectedKeys(newSel);
+    toast(`تم لصق ${pastedIds.length} مفتاح عند إطار ${Math.round(timeRef.current * 30)}`);
+  }, [toast, updateClip]);
+
+  const handleNudgeSelectedKeyframes = useCallback(
+    (deltaFrames: number) => {
+      setPlaying(false);
+      const sel = selectedKeysRef.current;
+      if (sel.size === 0) {
+        const nextT = THREE.MathUtils.clamp(
+          Math.round((timeRef.current + deltaFrames / 30) * 30) / 30,
+          0,
+          activeClipRef.current.duration
+        );
+        setCurrentTime(nextT);
+        timeRef.current = nextT;
+        return;
+      }
+      const moves: Array<{ bone: BoneTrackKey; fromTime: number; toTime: number }> = [];
+      sel.forEach((id) => {
+        const parsed = parseKfId(id);
+        if (parsed) {
+          moves.push({
+            bone: parsed.bone,
+            fromTime: parsed.time,
+            toTime: parsed.time + deltaFrames / 30,
+          });
+        }
+      });
+      if (moves.length === 0) return;
+      const { clip: nextClip, newIds } = moveKeyframesBulk(activeClipRef.current, moves);
+      updateClip(nextClip);
+      setSelectedKeys(new Set(newIds.map((n) => makeKfId(n.bone, n.time))));
+    },
+    [updateClip]
+  );
+
+  const handleFullCopyClip = useCallback(() => {
+    const snap = cloneClip(activeClipRef.current);
+    setFullCopiedClip(snap);
+    toast(`تم النسخ الكامل لـ: ${snap.name}`);
+  }, [toast]);
+
+  const handleFullPasteToActive = useCallback(() => {
+    if (!fullCopiedClip) {
+      toast('انسخ أنيميشن بالكامل أولاً');
+      return;
+    }
+    setPlaying(false);
+    const merged = copyClipContentToTarget(fullCopiedClip, activeClipRef.current);
+    updateClip(merged);
+    setCurrentTime(0);
+    timeRef.current = 0;
+    setSelectedKeys(new Set());
+    setShowFullCopyMenu(false);
+    toast(`تم لصق "${fullCopiedClip.name}" على "${merged.name}"`);
+  }, [fullCopiedClip, toast, updateClip]);
+
+  const handleApplyFullCopyToTitans = useCallback(
+    (targets: Array<'attack' | 'female' | 'armored'>) => {
+      const source = fullCopiedClip ?? cloneClip(activeClipRef.current);
+      if (!fullCopiedClip) setFullCopiedClip(source);
+      const mergedAll = getMergedAnimations(overridesRef.current);
+      const nextOv = { ...overridesRef.current };
+      let appliedCount = 0;
+      for (const tChar of targets) {
+        const targetClip = mergedAll.find(
+          (c) => c.character === tChar && c.actionId === source.actionId
+        );
+        if (!targetClip) continue;
+        const prevWasEdited = Boolean(nextOv[targetClip.id]);
+        pushUndoEntry(targetClip.id, { clip: cloneClip(targetClip), wasEdited: prevWasEdited });
+        nextOv[targetClip.id] = copyClipContentToTarget(source, targetClip);
+        appliedCount++;
+      }
+      if (appliedCount === 0) {
+        toast('لا يوجد نفس اسم الحركة لدى العمالقة المختارين — افتح الحركة المطلوبة واضغط لصق كامل');
+        return;
+      }
+      overridesRef.current = nextOv;
+      saveCustomAnimations(nextOv);
+      setOverrides(nextOv);
+      appliedStateRef.current = null;
+      setShowFullCopyMenu(false);
+      toast(`تم تطبيق "${source.name}" على ${appliedCount} من العمالقة مباشرة!`);
+    },
+    [fullCopiedClip, pushUndoEntry, toast]
+  );
+
+  const handleSaveAll = useCallback(() => {
+    const clip = activeClipRef.current;
+    const latest: Record<string, CustomAnimClip> = { ...overridesRef.current };
+    // Always persist the active clip if it is edited or has keyframes so Save never drops work
+    if (clip && (clip.isUserEdited || latest[clip.id] || clip.keyframes.length > 0)) {
+      latest[clip.id] = {
+        ...cloneClip(clip),
+        isUserEdited: true,
+        updatedAt: Date.now(),
+      };
+    }
+    overridesRef.current = latest;
+    const ok = saveCustomAnimations(latest);
+    setOverrides(latest);
+    appliedStateRef.current = null;
+    if (ok) {
+      toast('تم حفظ الأنيميشن وتطبيقه على الشخصية ✓');
+    } else {
+      toast('تعذر الحفظ — مساحة التخزين ممتلئة أو محظورة');
+    }
+  }, [toast]);
 
   const handleImportJson = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -551,10 +858,28 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
         try {
           const parsed = JSON.parse(String(reader.result));
           if (parsed && typeof parsed === 'object') {
-            const merged = { ...overrides, ...parsed };
-            setOverrides(merged);
+            const curId = activeClipRef.current.id;
+            if (parsed[curId]) {
+              pushUndoEntry(curId, {
+                clip: cloneClip(activeClipRef.current),
+                wasEdited: Boolean(overridesRef.current[curId]),
+              });
+            }
+            const normalized: Record<string, CustomAnimClip> = {};
+            for (const [k, v] of Object.entries(parsed)) {
+              if (v && typeof v === 'object') {
+                normalized[k] = { ...(v as CustomAnimClip), isUserEdited: true };
+              }
+            }
+            const merged = { ...overridesRef.current, ...normalized };
+            overridesRef.current = merged;
             saveCustomAnimations(merged);
-            toast('تم استيراد الأنيميشنز بنجاح');
+            setOverrides(merged);
+            setPlaying(false);
+            setCurrentTime(0);
+            timeRef.current = 0;
+            appliedStateRef.current = null;
+            toast('تم استيراد الأنيميشنز وتحديث الشخصيات');
           }
         } catch {
           toast('ملف JSON غير صالح');
@@ -563,7 +888,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       reader.readAsText(f);
       e.target.value = '';
     },
-    [overrides, toast]
+    [pushUndoEntry, toast]
   );
 
   const jumpKeyframe = useCallback(
@@ -619,6 +944,16 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
         handleSelectAllKeys();
         return;
       }
+      if (mod && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        handleCopyKeyframes();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        handlePasteKeyframes();
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         togglePlay();
@@ -630,9 +965,20 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       } else if (e.key === 'i' || e.key === 'I') {
         e.preventDefault();
         handleInsertKey();
+      } else if (e.key === 'q' || e.key === 'Q') {
+        e.preventDefault();
+        setGizmoSpace((s) => {
+          const next = s === 'local' ? 'world' : 'local';
+          toast(next === 'local' ? 'محور التعديل: محلي (Local)' : 'محور التعديل: عام (World)');
+          return next;
+        });
       } else if (e.key === 'Escape') {
-        if (selectedKeys.size > 0) {
+        if (showFullCopyMenu) {
+          setShowFullCopyMenu(false);
+        } else if (selectedKeys.size > 0) {
           setSelectedKeys(new Set());
+        } else if (selectedBonesRef.current.length > 1) {
+          setSelectedBones([selectedBoneRef.current]);
         } else {
           onClose();
         }
@@ -640,7 +986,20 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteSelectedKeys, handleInsertKey, handleRedo, handleSelectAllKeys, handleUndo, onClose, selectedKeys.size, togglePlay]);
+  }, [
+    handleCopyKeyframes,
+    handleDeleteSelectedKeys,
+    handleInsertKey,
+    handlePasteKeyframes,
+    handleRedo,
+    handleSelectAllKeys,
+    handleUndo,
+    onClose,
+    selectedKeys.size,
+    showFullCopyMenu,
+    toast,
+    togglePlay,
+  ]);
 
   const scrubAtClientX = useCallback(
     (clientX: number) => {
@@ -690,6 +1049,38 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
         scrubAtClientX(e.clientX);
         return;
       }
+      const kd = kfDragRef.current;
+      if (kd && tracksGridRef.current) {
+        const dx = e.clientX - kd.startX;
+        if (Math.abs(dx) >= 4 || kd.moved) {
+          kd.moved = true;
+          const w = Math.max(1, tracksGridRef.current.clientWidth);
+          const dur = Math.max(0.05, kd.baseClip.duration);
+          const rawDeltaT = (dx / w) * dur;
+          const deltaFrames = Math.round(rawDeltaT * 30);
+          if (deltaFrames !== kd.lastDeltaFrames) {
+            kd.lastDeltaFrames = deltaFrames;
+            const deltaT = deltaFrames / 30;
+            const moves = kd.items.map((it) => ({
+              bone: it.bone,
+              fromTime: it.fromTime,
+              toTime: it.fromTime + deltaT,
+            }));
+            const { clip: movedClip, newIds } = moveKeyframesBulk(kd.baseClip, moves);
+            const updated = {
+              ...overridesRef.current,
+              [movedClip.id]: { ...movedClip, isUserEdited: true, updatedAt: Date.now() },
+            };
+            overridesRef.current = updated;
+            saveCustomAnimations(updated);
+            setOverrides(updated);
+            setSelectedKeys(new Set(newIds.map((n) => makeKfId(n.bone, n.time))));
+            appliedStateRef.current = null;
+            setKfDragBadge(`${deltaFrames >= 0 ? '+' : ''}${deltaFrames}f`);
+          }
+        }
+        return;
+      }
       const m = marqueeRef.current;
       if (m && tracksGridRef.current) {
         const rect = tracksGridRef.current.getBoundingClientRect();
@@ -705,6 +1096,30 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     };
     const onUp = () => {
       isScrubbingRef.current = false;
+      const kd = kfDragRef.current;
+      if (kd) {
+        kfDragRef.current = null;
+        setKfDragBadge(null);
+        if (kd.moved && kd.lastDeltaFrames !== 0) {
+          pushUndoEntry(kd.baseClip.id, { clip: cloneClip(kd.baseClip), wasEdited: kd.baseWasEdited });
+          toast(`تم تحريك ${kd.items.length} مفتاح (${kd.lastDeltaFrames > 0 ? '+' : ''}${kd.lastDeltaFrames} إطار)`);
+        } else if (!kd.moved && !kd.isSummary) {
+          // Was a plain click on a single diamond!
+          const id = makeKfId(kd.anchorBone, kd.anchorTime);
+          setCurrentTime(kd.anchorTime);
+          timeRef.current = kd.anchorTime;
+          if (kd.additive) {
+            setSelectedKeys((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            });
+          } else {
+            setSelectedKeys(new Set([id]));
+          }
+        }
+      }
       const m = marqueeRef.current;
       if (m) {
         if (Math.hypot(m.curX - m.startX, m.curY - m.startY) <= 4 && !m.additive) {
@@ -720,7 +1135,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [applyMarqueeSelection, scrubAtClientX]);
+  }, [applyMarqueeSelection, pushUndoEntry, scrubAtClientX, toast]);
 
   // Initialize Three.js Viewport ONCE
   useEffect(() => {
@@ -760,25 +1175,104 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
 
     const tc = new TransformControls(camera, renderer.domElement);
     tc.setMode(gizmoModeRef.current);
-    tc.setSpace('local');
+    tc.setSpace(gizmoSpaceRef.current);
     tc.setSize(charRef.current === 'human' ? 0.65 : 0.78);
     scene.add(tc.getHelper());
     tcRef.current = tc;
 
+    const tmpCurWQ = new THREE.Quaternion();
+    const tmpDeltaWQ = new THREE.Quaternion();
+    const tmpTargetWQ = new THREE.Quaternion();
+    const tmpLocalQ = new THREE.Quaternion();
+    const tmpCurWP = new THREE.Vector3();
+    const tmpDeltaWP = new THREE.Vector3();
+    const tmpTargetWP = new THREE.Vector3();
+
+    const applyMultiBoneDelta = () => {
+      const starts = gizmoBoneStartsRef.current;
+      const primaryKey = selectedBoneRef.current;
+      const primaryStart = starts.find((s) => s.key === primaryKey);
+      if (!primaryStart || starts.length <= 1) return;
+
+      const pObj = primaryStart.obj;
+      const mode = gizmoModeRef.current;
+      const space = gizmoSpaceRef.current;
+
+      if (mode === 'rotate') {
+        if (space === 'world') {
+          pObj.updateWorldMatrix(true, false);
+          pObj.getWorldQuaternion(tmpCurWQ);
+          tmpDeltaWQ.copy(tmpCurWQ).multiply(primaryStart.startWorldQuat.clone().invert());
+          for (const entry of starts) {
+            if (entry.key === primaryKey) continue;
+            tmpTargetWQ.copy(tmpDeltaWQ).multiply(entry.startWorldQuat);
+            tmpLocalQ.copy(entry.parentWorldQuatInv).multiply(tmpTargetWQ);
+            entry.obj.quaternion.copy(tmpLocalQ);
+          }
+        } else {
+          const dxR = pObj.rotation.x - primaryStart.startRot.x;
+          const dyR = pObj.rotation.y - primaryStart.startRot.y;
+          const dzR = pObj.rotation.z - primaryStart.startRot.z;
+          for (const entry of starts) {
+            if (entry.key === primaryKey) continue;
+            entry.obj.rotation.set(
+              entry.startRot.x + dxR,
+              entry.startRot.y + dyR,
+              entry.startRot.z + dzR
+            );
+          }
+        }
+      } else {
+        if (space === 'world') {
+          pObj.updateWorldMatrix(true, false);
+          pObj.getWorldPosition(tmpCurWP);
+          tmpDeltaWP.copy(tmpCurWP).sub(primaryStart.startWorldPos);
+          for (const entry of starts) {
+            if (entry.key === primaryKey) continue;
+            tmpTargetWP.copy(entry.startWorldPos).add(tmpDeltaWP);
+            tmpTargetWP.applyMatrix4(entry.parentWorldMatInv);
+            entry.obj.position.copy(tmpTargetWP);
+          }
+        } else {
+          const dxP = pObj.position.x - primaryStart.startPos.x;
+          const dyP = pObj.position.y - primaryStart.startPos.y;
+          const dzP = pObj.position.z - primaryStart.startPos.z;
+          for (const entry of starts) {
+            if (entry.key === primaryKey) continue;
+            entry.obj.position.set(
+              entry.startPos.x + dxP,
+              entry.startPos.y + dyP,
+              entry.startPos.z + dzP
+            );
+          }
+        }
+      }
+    };
+
     const commitGizmoBone = (insertKey: boolean) => {
       const obj = tc.object;
       if (!obj) return;
-      const bone = selectedBoneRef.current;
-      const prev = livePoseRef.current[bone] ?? ZERO_BONE;
-      const nextVal: BoneTransform = {
-        rx: round1(obj.rotation.x * RAD2DEG),
-        ry: round1(obj.rotation.y * RAD2DEG),
-        rz: round1(obj.rotation.z * RAD2DEG),
-        px: gizmoModeRef.current === 'translate' ? round2(obj.position.x) : prev.px,
-        py: gizmoModeRef.current === 'translate' ? round2(obj.position.y) : prev.py,
-        pz: gizmoModeRef.current === 'translate' ? round2(obj.position.z) : prev.pz,
-      };
-      livePoseRef.current = { ...livePoseRef.current, [bone]: nextVal };
+      const starts = gizmoBoneStartsRef.current;
+      const targets: Array<{ key: BoneTrackKey; obj: THREE.Object3D; prev: BoneTransform }> =
+        starts.length > 0
+          ? starts.map((s) => ({ key: s.key, obj: s.obj, prev: s.prevVal }))
+          : [{ key: selectedBoneRef.current, obj, prev: livePoseRef.current[selectedBoneRef.current] ?? ZERO_BONE }];
+
+      const nextLive = { ...livePoseRef.current };
+      const updates: Array<{ bone: BoneTrackKey; val: BoneTransform }> = [];
+      for (const t of targets) {
+        const nextVal: BoneTransform = {
+          rx: round1(t.obj.rotation.x * RAD2DEG),
+          ry: round1(t.obj.rotation.y * RAD2DEG),
+          rz: round1(t.obj.rotation.z * RAD2DEG),
+          px: gizmoModeRef.current === 'translate' ? round2(t.obj.position.x) : t.prev.px,
+          py: gizmoModeRef.current === 'translate' ? round2(t.obj.position.y) : t.prev.py,
+          pz: gizmoModeRef.current === 'translate' ? round2(t.obj.position.z) : t.prev.pz,
+        };
+        nextLive[t.key] = nextVal;
+        updates.push({ bone: t.key, val: nextVal });
+      }
+      livePoseRef.current = nextLive;
       if (insertKey) {
         const clipNow = activeClipRef.current;
         const snap = gizmoDragSnapshotRef.current;
@@ -786,12 +1280,18 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
           pushUndoEntry(clipNow.id, snap);
           gizmoDragSnapshotRef.current = null;
         }
-        const nextClip = upsertKeyframeBone(clipNow, timeRef.current, bone, nextVal);
-        setOverrides((prevOv) => {
-          const updated = { ...prevOv, [nextClip.id]: { ...nextClip, isUserEdited: true } };
-          saveCustomAnimations(updated);
-          return updated;
-        });
+        let nextClip = clipNow;
+        for (const u of updates) {
+          nextClip = upsertKeyframeBone(nextClip, timeRef.current, u.bone, u.val);
+        }
+        const updated = {
+          ...overridesRef.current,
+          [nextClip.id]: { ...nextClip, isUserEdited: true, updatedAt: Date.now() },
+        };
+        overridesRef.current = updated;
+        saveCustomAnimations(updated);
+        setOverrides(updated);
+        appliedStateRef.current = null;
       }
     };
 
@@ -801,18 +1301,59 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       orbit.enabled = !dragging;
       if (dragging) {
         setPlaying(false);
+        gizmoDidChangeRef.current = false;
         const clipNow = activeClipRef.current;
         gizmoDragSnapshotRef.current = {
           clip: cloneClip(clipNow),
           wasEdited: Boolean(overridesRef.current[clipNow.id]),
         };
+        const rigRoot = charRef.current === 'human' ? scoutRigRef.current?.root : titanRigRef.current?.root;
+        rigRoot?.updateMatrixWorld(true);
+        const jointsMap = (
+          charRef.current === 'human' ? scoutRigRef.current?.animJoints : titanRigRef.current?.animJoints
+        ) as Record<string, THREE.Object3D | undefined> | undefined;
+        const selKeys = selectedBonesRef.current.length > 0 ? selectedBonesRef.current : [selectedBoneRef.current];
+        const captured: BoneDragStart[] = [];
+        for (const bk of selKeys) {
+          const bObj = jointsMap?.[bk];
+          if (!bObj) continue;
+          const startWorldQuat = new THREE.Quaternion();
+          const startWorldPos = new THREE.Vector3();
+          bObj.getWorldQuaternion(startWorldQuat);
+          bObj.getWorldPosition(startWorldPos);
+          const parentWorldQuatInv = new THREE.Quaternion();
+          const parentWorldMatInv = new THREE.Matrix4();
+          if (bObj.parent) {
+            bObj.parent.getWorldQuaternion(parentWorldQuatInv).invert();
+            parentWorldMatInv.copy(bObj.parent.matrixWorld).invert();
+          }
+          captured.push({
+            key: bk,
+            obj: bObj,
+            startRot: bObj.rotation.clone(),
+            startPos: bObj.position.clone(),
+            startWorldQuat,
+            startWorldPos,
+            parentWorldQuatInv,
+            parentWorldMatInv,
+            prevVal: { ...(livePoseRef.current[bk] ?? ZERO_BONE) },
+          });
+        }
+        gizmoBoneStartsRef.current = captured;
       } else {
-        commitGizmoBone(autoKeyRef.current);
+        applyMultiBoneDelta();
+        // Always record every 3D gizmo edit as updated & undoable even if autoKey is off!
+        const shouldCommit = gizmoDidChangeRef.current || autoKeyRef.current;
+        commitGizmoBone(shouldCommit);
+        gizmoBoneStartsRef.current = [];
+        gizmoDidChangeRef.current = false;
       }
     });
 
     tc.addEventListener('objectChange', () => {
       if (!isGizmoDraggingRef.current) return;
+      gizmoDidChangeRef.current = true;
+      applyMultiBoneDelta();
       commitGizmoBone(false);
     });
 
@@ -864,12 +1405,13 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
       ptr.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(ptr, camera);
 
+      const additive = e.ctrlKey || e.metaKey;
       const proxyList = Array.from(boneMeshesRef.current.values()).filter((m) => m.visible);
       const hits = raycaster.intersectObjects(proxyList, false);
       if (hits.length > 0) {
         const bk = hits[0].object.userData.__boneKey as BoneTrackKey | undefined;
         if (bk) {
-          setSelectedBone(bk);
+          selectBone(bk, additive);
           return;
         }
       }
@@ -888,7 +1430,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
               bestKey = key;
             }
           });
-          setSelectedBone(bestKey);
+          selectBone(bestKey, additive);
         }
       }
     };
@@ -918,7 +1460,31 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
 
       const clip = activeClipRef.current;
       const char = charRef.current;
-      if (playingRef.current && clip && clip.duration > 0.01) {
+      const isPlaying = playingRef.current;
+      const justPaused = wasPlayingRef.current && !isPlaying;
+      const justStarted = !wasPlayingRef.current && isPlaying;
+      wasPlayingRef.current = isPlaying;
+
+      const tRig = titanRigRef.current;
+      const sRig = scoutRigRef.current;
+      const joints = char === 'human' ? sRig?.animJoints : tRig?.animJoints;
+
+      const applySampledToJoints = (pose: Record<BoneTrackKey, BoneTransform>) => {
+        if (!joints) return;
+        const bMeta = getBonesForCharacter(char);
+        for (const bm of bMeta) {
+          if (isGizmoDraggingRef.current && selectedBonesRef.current.includes(bm.key)) continue;
+          const obj = (joints as Record<string, THREE.Object3D | undefined>)[bm.key];
+          if (!obj) continue;
+          const tr = pose[bm.key] ?? ZERO_BONE;
+          obj.rotation.set(tr.rx * DEG2RAD, tr.ry * DEG2RAD, tr.rz * DEG2RAD);
+          if (tr.px !== undefined) obj.position.x = tr.px;
+          if (tr.py !== undefined) obj.position.y = tr.py;
+          if (tr.pz !== undefined) obj.position.z = tr.pz;
+        }
+      };
+
+      if (isPlaying && clip && clip.duration > 0.01) {
         let nextT = timeRef.current + dt * speedRef.current;
         if (clip.loop) {
           nextT = nextT % clip.duration;
@@ -932,47 +1498,82 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
           uiSyncAccum = 0;
           setCurrentTime(nextT);
         }
-      }
 
-      const tRig = titanRigRef.current;
-      const sRig = scoutRigRef.current;
-      const stepDt = dt * (playingRef.current ? speedRef.current : 1);
-
-      if (!clip.isUserEdited) {
-        // DRIVE 100% REAL LIVE IN-GAME ANIMATION DIRECTLY FROM updatePose() (never corrupt loops!)
-        if (!isGizmoDraggingRef.current) {
-          if (char === 'human' && sRig) {
-            sRig.updatePose(buildRealScoutPoseParams(clip.actionId, timeRef.current, clip.duration, Math.max(0.012, stepDt)));
-          } else if (tRig && char !== 'human') {
-            tRig.updatePose(buildRealTitanPoseParams(clip.actionId, char, timeRef.current, clip.duration, Math.max(0.012, stepDt)));
+        const stepDt = dt * speedRef.current;
+        if (!clip.isUserEdited) {
+          if (!isGizmoDraggingRef.current) {
+            if (char === 'human' && sRig) {
+              if (justStarted && nextT <= 0.04) sRig.resetPoseState?.();
+              sRig.updatePose(buildRealScoutPoseParams(clip.actionId, timeRef.current, clip.duration, Math.max(0.008, stepDt)));
+            } else if (tRig && char !== 'human') {
+              tRig.updatePose(buildRealTitanPoseParams(clip.actionId, char, timeRef.current, clip.duration, Math.max(0.008, stepDt)));
+            }
           }
+        } else {
+          applySampledToJoints(sampleClipPose(clip, timeRef.current, char));
         }
-      } else {
-        // User-edited clip: driven cleanly from keyframe curves
-        const pose = playingRef.current
-          ? sampleClipPose(clip, timeRef.current, char)
-          : livePoseRef.current;
-        const joints =
-          char === 'human'
-            ? sRig?.animJoints
-            : tRig?.animJoints;
-        if (joints) {
-          const bMeta = getBonesForCharacter(char);
-          for (const bm of bMeta) {
-            if (isGizmoDraggingRef.current && bm.key === selectedBoneRef.current) continue;
-            const obj = (joints as Record<string, THREE.Object3D | undefined>)[bm.key];
-            if (!obj) continue;
-            const tr = pose[bm.key] ?? ZERO_BONE;
-            obj.rotation.set(tr.rx * DEG2RAD, tr.ry * DEG2RAD, tr.rz * DEG2RAD);
-            if (tr.px !== undefined) obj.position.x = tr.px;
-            if (tr.py !== undefined) obj.position.y = tr.py;
-            if (tr.pz !== undefined) obj.position.z = tr.pz;
+
+        appliedStateRef.current = {
+          clipId: clip.id,
+          char,
+          time: timeRef.current,
+          edited: Boolean(clip.isUserEdited),
+          rigTick: rigTickRef.current,
+        };
+      } else if (justPaused && clip) {
+        // Freeze INSTANTLY on the exact frame where playback paused!
+        setCurrentTime(timeRef.current);
+        appliedStateRef.current = {
+          clipId: clip.id,
+          char,
+          time: timeRef.current,
+          edited: Boolean(clip.isUserEdited),
+          rigTick: rigTickRef.current,
+        };
+      } else if (clip && !isGizmoDraggingRef.current) {
+        // STRICTLY PAUSED (even for loop clips!): NEVER call updatePose() continuously on every frame!
+        // Only apply pose once when clip/char/time changes (open, switch, scrub, keyframe click, slider).
+        const prev = appliedStateRef.current;
+        const clipChanged = !prev || prev.clipId !== clip.id || prev.char !== char || prev.rigTick !== rigTickRef.current;
+        const timeChanged = !prev || Math.abs(timeRef.current - prev.time) > 0.0005;
+        const editedChanged = !prev || prev.edited !== Boolean(clip.isUserEdited);
+
+        if (clipChanged || timeChanged || editedChanged) {
+          if (clip.isUserEdited) {
+            applySampledToJoints(sampleClipPose(clip, timeRef.current, char));
+          } else {
+            // Update visibility / limb states / gear once cleanly, then snap joints to exact frozen keyframe!
+            if (char === 'human' && sRig) {
+              sRig.resetPoseState?.();
+              sRig.updatePose(buildRealScoutPoseParams(clip.actionId, timeRef.current, clip.duration, 0.0001));
+              if (clip.keyframes.length > 0) {
+                applySampledToJoints(sampleClipPose(clip, timeRef.current, 'human'));
+              } else if (timeRef.current > 0.001) {
+                const steps = Math.min(24, Math.max(6, Math.ceil(timeRef.current / 0.04)));
+                const subDt = timeRef.current / steps;
+                for (let s = 1; s <= steps; s++) {
+                  sRig.updatePose(buildRealScoutPoseParams(clip.actionId, s * subDt, clip.duration, subDt));
+                }
+              }
+            } else if (tRig && char !== 'human') {
+              tRig.updatePose(buildRealTitanPoseParams(clip.actionId, char, timeRef.current, clip.duration, clipChanged ? 0.016 : 0.0001));
+              if (clip.keyframes.length > 0) {
+                applySampledToJoints(sampleClipPose(clip, timeRef.current, char));
+              }
+            }
           }
+
+          appliedStateRef.current = {
+            clipId: clip.id,
+            char,
+            time: timeRef.current,
+            edited: Boolean(clip.isUserEdited),
+            rigTick: rigTickRef.current,
+          };
         }
       }
 
       const rootObj = char === 'human' ? sRig?.root : tRig?.root;
-      const joints = char === 'human' ? sRig?.animJoints : tRig?.animJoints;
       rootObj?.updateMatrixWorld(true);
 
       // Update clickable glowing bone proxy spheres
@@ -987,11 +1588,12 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
           mesh.visible = true;
           obj.getWorldPosition(tmpWorldPos);
           mesh.position.copy(tmpWorldPos);
-          const isSel = key === selectedBoneRef.current;
-          mesh.scale.setScalar(isSel ? 1.45 : 1.0);
+          const isPrimary = key === selectedBoneRef.current;
+          const isMultiSel = selectedBonesRef.current.includes(key);
+          mesh.scale.setScalar(isPrimary ? 1.45 : isMultiSel ? 1.28 : 1.0);
           const mat = mesh.material as THREE.MeshBasicMaterial;
-          mat.color.set(isSel ? '#f97316' : '#38bdf8');
-          mat.opacity = isSel ? 0.95 : 0.62;
+          mat.color.set(isPrimary ? '#f97316' : isMultiSel ? '#fbbf24' : '#38bdf8');
+          mat.opacity = isPrimary ? 0.95 : isMultiSel ? 0.88 : 0.58;
         });
       }
 
@@ -1110,6 +1712,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     const tc = tcRef.current;
     if (!tc) return;
     tc.setMode(gizmoMode);
+    tc.setSpace(gizmoSpace);
     tc.setSize(activeChar === 'human' ? 0.65 : 0.78);
     if (!showBones) {
       tc.detach();
@@ -1119,7 +1722,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
     const targetObj = (joints as Record<string, THREE.Object3D | undefined> | undefined)?.[selectedBone];
     if (targetObj) tc.attach(targetObj);
     else tc.detach();
-  }, [activeChar, gizmoMode, rigTick, selectedBone, showBones]);
+  }, [activeChar, gizmoMode, gizmoSpace, rigTick, selectedBone, showBones]);
 
   const activeBoneVal = currentPose[selectedBone] ?? ZERO_BONE;
   const activeBoneMeta = bonesMeta.find((b) => b.key === selectedBone) ?? bonesMeta[0];
@@ -1219,6 +1822,35 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
             </button>
           </div>
 
+          <div className="flex items-center gap-0.5 rounded-lg bg-[#101216] p-1" title="تبديل نوع التدوير والحركة (Q)">
+            <button
+              type="button"
+              onClick={() => setGizmoSpace('local')}
+              title="محور محلي - Local (Q)"
+              className={`cursor-pointer flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                gizmoSpace === 'local'
+                  ? 'bg-amber-500/90 text-slate-950'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Box className="h-3 w-3" />
+              <span>محلي</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setGizmoSpace('world')}
+              title="محور عام - World (Q)"
+              className={`cursor-pointer flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                gizmoSpace === 'world'
+                  ? 'bg-amber-500/90 text-slate-950'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Globe className="h-3 w-3" />
+              <span>عام</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setShowBones((v) => !v)}
@@ -1245,23 +1877,92 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
             <FlipHorizontal2 className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">عكس</span>
           </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowFullCopyMenu((v) => !v)}
+              title="نسخ كامل للأنيميشن ونقله بين العمالقة"
+              className={`cursor-pointer flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-colors ${
+                fullCopiedClip
+                  ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+                  : 'bg-white/[0.04] text-zinc-200 hover:bg-white/[0.1]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>FullCopy</span>
+            </button>
+            {showFullCopyMenu && (
+              <div className="absolute left-0 top-10 z-50 w-60 rounded-xl border border-white/[0.12] bg-[#191d24] p-2.5 shadow-2xl space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold text-zinc-200">نسخ كامل للأنيميشن</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowFullCopyMenu(false)}
+                    className="cursor-pointer text-zinc-500 hover:text-zinc-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleFullCopyClip}
+                  className="cursor-pointer flex w-full items-center gap-2 rounded-lg bg-white/[0.06] px-2.5 py-2 text-[11px] font-semibold text-zinc-100 hover:bg-white/[0.12]"
+                >
+                  <Copy className="h-3.5 w-3.5 text-sky-400" />
+                  <span>نسخ "{activeClip.name}" كاملاً</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!fullCopiedClip}
+                  onClick={handleFullPasteToActive}
+                  className="cursor-pointer flex w-full items-center gap-2 rounded-lg bg-sky-500/20 px-2.5 py-2 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/35 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  <span className="truncate">
+                    {fullCopiedClip ? `لصق "${fullCopiedClip.name}" هنا` : 'لا يوجد نسخ كامل بعد'}
+                  </span>
+                </button>
+                {(fullCopiedClip?.character !== 'human' || activeChar !== 'human') && (
+                  <div className="space-y-1 border-t border-white/[0.08] pt-2">
+                    <span className="block px-1 text-[10px] text-zinc-400">
+                      تطبيق فوري على نفس الحركة في:
+                    </span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {([
+                        ['attack', 'المهاجم'],
+                        ['female', 'الأنثى'],
+                        ['armored', 'المدرّع'],
+                      ] as const).map(([cid, label]) => (
+                        <button
+                          key={cid}
+                          type="button"
+                          onClick={() => handleApplyFullCopyToTitans([cid])}
+                          className="cursor-pointer rounded-md bg-white/[0.05] py-1.5 text-[10px] font-semibold text-zinc-200 hover:bg-amber-500/25 hover:text-amber-200"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyFullCopyToTitans(['attack', 'female', 'armored'])}
+                      className="cursor-pointer w-full rounded-md bg-amber-500/20 py-1.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/35"
+                    >
+                      تطبيق على كل العمالقة
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={handleSaveAll}
-            title="حفظ التعديلات محلياً"
-            className="cursor-pointer flex h-8 items-center gap-1.5 rounded-lg bg-white/[0.04] px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]"
+            title="حفظ الأنيميشن وتطبيقه مباشرة على الشخصيات"
+            className="cursor-pointer flex h-8 items-center gap-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/35 px-3 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/32"
           >
-            <Save className="h-3.5 w-3.5 text-emerald-400/90" />
-            <span>حفظ</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportJson}
-            title="Export — تصدير هذه الحركة فقط"
-            className="cursor-pointer flex h-8 items-center gap-1.5 rounded-lg bg-[#e5a33c]/16 px-2.5 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-[#e5a33c]/28"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>Export</span>
+            <Save className="h-3.5 w-3.5" />
+            <span>Save</span>
           </button>
           <button
             type="button"
@@ -1426,22 +2127,30 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
         <aside className="flex w-[276px] shrink-0 flex-col border-r border-white/[0.07] bg-[#15181e] overflow-y-auto p-3.5 gap-4">
           {/* Bones selector */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-zinc-400">العظام</span>
-              <span className="text-[11px] font-medium text-amber-300/90">{activeBoneMeta.label}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-zinc-400">
+                العظام <span className="text-[10px] font-normal text-zinc-500">(Ctrl+M1)</span>
+              </span>
+              <span className="text-[11px] font-medium text-amber-300/90 truncate">
+                {selectedBones.length > 1 ? `${selectedBones.length} محدد` : activeBoneMeta.label}
+              </span>
             </div>
             <div className="grid grid-cols-2 gap-1">
               {bonesMeta.map((bm) => {
-                const active = selectedBone === bm.key;
+                const isPrimary = selectedBone === bm.key;
+                const isMulti = selectedBones.includes(bm.key);
                 return (
                   <button
                     key={bm.key}
                     type="button"
-                    onClick={() => setSelectedBone(bm.key)}
-                    className={`cursor-pointer truncate rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors text-right ${
-                      active
-                        ? 'bg-[#e5a33c]/18 text-amber-200'
-                        : 'bg-white/[0.03] text-zinc-400 hover:bg-white/[0.07] hover:text-zinc-200'
+                    onClick={(e) => selectBone(bm.key, e.ctrlKey || e.metaKey)}
+                    title="M1 للتحديد • Ctrl+M1 لتحديد متعدد"
+                    className={`cursor-pointer truncate rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors text-right border ${
+                      isPrimary
+                        ? 'bg-[#e5a33c]/22 text-amber-200 border-amber-400/50'
+                        : isMulti
+                          ? 'bg-amber-400/12 text-amber-100 border-amber-300/35'
+                          : 'bg-white/[0.03] text-zinc-400 border-transparent hover:bg-white/[0.07] hover:text-zinc-200'
                     }`}
                   >
                     {bm.label}
@@ -1676,8 +2385,47 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
               className="cursor-pointer flex h-7 items-center gap-1 rounded bg-white/[0.05] px-2 text-[10px] font-medium text-zinc-300 transition-colors hover:bg-white/[0.12] hover:text-white whitespace-nowrap"
             >
               <CheckSquare className="h-3 w-3" />
-              <span>تحديد الكل</span>
+              <span>الكل</span>
             </button>
+
+            <button
+              type="button"
+              onClick={handleCopyKeyframes}
+              title="نسخ المفاتيح المحددة أو الإطار الحالي (Ctrl+C)"
+              className="cursor-pointer flex h-7 items-center gap-1 rounded bg-white/[0.05] px-2 text-[10px] font-medium text-zinc-200 transition-colors hover:bg-sky-500/25 hover:text-sky-200 whitespace-nowrap"
+            >
+              <Copy className="h-3 w-3" />
+              <span>نسخ</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePasteKeyframes}
+              disabled={copiedKeyframes.length === 0}
+              title="لصق المفاتيح عند المؤشر الحالي (Ctrl+V)"
+              className="cursor-pointer flex h-7 items-center gap-1 rounded bg-white/[0.05] px-2 text-[10px] font-medium text-zinc-200 transition-colors hover:bg-sky-500/25 hover:text-sky-200 disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <ClipboardPaste className="h-3 w-3" />
+              <span>لصق{copiedKeyframes.length > 0 ? ` (${copiedKeyframes.length})` : ''}</span>
+            </button>
+
+            <div dir="ltr" className="flex items-center rounded bg-[#16181c] p-0.5">
+              <button
+                type="button"
+                onClick={() => handleNudgeSelectedKeyframes(-1)}
+                title={selectedKeys.size > 0 ? 'تأخير المحدد إطاراً واحداً (-1f)' : 'إطار سابق (-1f)'}
+                className="cursor-pointer flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.1] hover:text-white"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNudgeSelectedKeyframes(1)}
+                title={selectedKeys.size > 0 ? 'تقديم المحدد إطاراً واحداً (+1f)' : 'إطار تالٍ (+1f)'}
+                className="cursor-pointer flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.1] hover:text-white"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
             {selectedKeys.size > 0 && (
               <>
@@ -1688,7 +2436,7 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
                   className="cursor-pointer flex h-7 items-center gap-1 rounded bg-rose-500/20 border border-rose-500/40 px-2.5 text-[10px] font-bold text-rose-200 transition-colors hover:bg-rose-500/35 whitespace-nowrap"
                 >
                   <Trash2 className="h-3 w-3" />
-                  <span>حذف المحدد ({selectedKeys.size})</span>
+                  <span>حذف ({selectedKeys.size})</span>
                 </button>
                 <button
                   type="button"
@@ -1716,11 +2464,16 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden md:inline text-[10px] text-zinc-500 whitespace-nowrap">
-              اسحب الماوس للتحديد المتعدد • Ctrl+Click • Delete للحذف
+          <div className="flex items-center gap-2.5">
+            {kfDragBadge && (
+              <span className="rounded bg-sky-500/25 border border-sky-400/50 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200">
+                {kfDragBadge}
+              </span>
+            )}
+            <span className="hidden xl:inline text-[10px] text-zinc-500 whitespace-nowrap">
+              اسحب المفتاح لتحريكه • Ctrl+C/V • Delete
             </span>
-            <span className="font-mono text-[11px] font-semibold text-zinc-100 bg-[#16181c] border border-white/[0.07] rounded px-2 py-0.5 whitespace-nowrap">
+            <span dir="ltr" className="font-mono text-[11px] font-semibold text-zinc-100 bg-[#16181c] border border-white/[0.07] rounded px-2 py-0.5 whitespace-nowrap">
               <span className="text-[#4dc0ff]">{String(frameNow).padStart(2, '0')}</span>
               <span className="text-zinc-500">:{String(frameTotal).padStart(2, '0')}</span>
               <span className="ml-2 text-zinc-400 font-normal">{currentTime.toFixed(2)}s</span>
@@ -1822,13 +2575,17 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
                     <button
                       key={`sum_${tVal.toFixed(3)}`}
                       type="button"
-                      title={`تحديد جميع العظام عند ${tVal.toFixed(2)}s (إطار ${Math.round(tVal * 30)})`}
-                      onClick={(e) => {
+                      title={`إطار ${Math.round(tVal * 30)} (${tVal.toFixed(2)}s) • اضغط لتحديد العمود • اسحب لتحريك كل عظام الإطار`}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
                         e.stopPropagation();
                         setPlaying(false);
                         setCurrentTime(tVal);
                         timeRef.current = tVal;
                         const mod = e.ctrlKey || e.metaKey || e.shiftKey;
+                        const colBones = bonesMeta.filter((bm) =>
+                          activeClip.keyframes.some((k) => Math.abs(k.time - tVal) < 0.015 && Boolean(k.bones[bm.key]))
+                        );
                         setSelectedKeys((prev) => {
                           const next = mod ? new Set(prev) : new Set<string>();
                           if (allSel && mod) {
@@ -1838,16 +2595,34 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
                           }
                           return next;
                         });
+                        if (colBones.length > 0) {
+                          kfDragRef.current = {
+                            startX: e.clientX,
+                            baseClip: cloneClip(activeClipRef.current),
+                            baseWasEdited: Boolean(overridesRef.current[activeClipRef.current.id]),
+                            items: colBones.map((bm) => ({ bone: bm.key, fromTime: tVal })),
+                            anchorBone: colBones[0].key,
+                            anchorTime: tVal,
+                            moved: false,
+                            lastDeltaFrames: 0,
+                            additive: mod,
+                            isSummary: true,
+                          };
+                        }
                       }}
                       style={{ left: `${pct}%` }}
-                      className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 h-[9px] w-[9px] rotate-45 cursor-pointer border transition-transform hover:scale-125 z-20 ${
-                        allSel
-                          ? 'bg-[#00a2ff] border-white shadow-[0_0_8px_rgba(0,162,255,0.85)]'
-                          : someSel
-                            ? 'bg-[#00a2ff]/55 border-[#7dd3fc]'
-                            : 'bg-[#cfd6e0] border-[#1b1d21]'
-                      }`}
-                    />
+                      className="group absolute top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center cursor-grab active:cursor-grabbing z-20"
+                    >
+                      <span
+                        className={`block h-[9px] w-[9px] rotate-45 border transition-transform group-hover:scale-125 ${
+                          allSel
+                            ? 'bg-[#00a2ff] border-white shadow-[0_0_8px_rgba(0,162,255,0.85)]'
+                            : someSel
+                              ? 'bg-[#00a2ff]/55 border-[#7dd3fc]'
+                              : 'bg-[#cfd6e0] border-[#1b1d21]'
+                        }`}
+                      />
+                    </button>
                   );
                 })}
                 <div
@@ -1864,34 +2639,37 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
               {/* Left Bone Hierarchy Column */}
               <div className="w-48 shrink-0 border-r border-[#32363f] bg-[#1e2126]">
                 {bonesMeta.map((bm, rIdx) => {
-                  const isSel = bm.key === selectedBone;
+                  const isPrimary = bm.key === selectedBone;
+                  const isMulti = selectedBones.includes(bm.key);
                   const boneKeys = activeClip.keyframes.filter((k) => Boolean(k.bones[bm.key]));
                   return (
                     <div
                       key={bm.key}
                       style={{ height: TRACK_ROW_H }}
                       onClick={(e) => {
-                        setSelectedBone(bm.key);
-                        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                        if (e.ctrlKey || e.metaKey) {
+                          selectBone(bm.key, true);
+                        } else {
+                          selectBone(bm.key, false);
+                        }
+                        if (e.shiftKey) {
                           const ids = boneKeys.map((kf) => makeKfId(bm.key, kf.time));
-                          setSelectedKeys((prev) => {
-                            const next = e.ctrlKey || e.metaKey ? new Set(prev) : new Set<string>();
-                            ids.forEach((id) => next.add(id));
-                            return next;
-                          });
+                          setSelectedKeys(new Set(ids));
                         }
                       }}
-                      title="اضغط لاختيار العظم • Shift+Click لتحديد كل مفاتيح الصف"
+                      title="اضغط لاختيار العظم • Ctrl+M1 تحديد متعدد • Shift+Click لتحديد مفاتيح الصف"
                       className={`px-2.5 border-b border-white/[0.045] flex items-center justify-between text-[11px] font-medium cursor-pointer transition-colors ${
-                        isSel
+                        isPrimary
                           ? 'bg-[#2a3b4e] text-[#7dd3fc]'
-                          : rIdx % 2 === 0
-                            ? 'bg-[#1f2228] text-zinc-300 hover:bg-[#272b33]'
-                            : 'bg-[#1b1e23] text-zinc-300 hover:bg-[#272b33]'
+                          : isMulti
+                            ? 'bg-[#2e2b20] text-amber-200'
+                            : rIdx % 2 === 0
+                              ? 'bg-[#1f2228] text-zinc-300 hover:bg-[#272b33]'
+                              : 'bg-[#1b1e23] text-zinc-300 hover:bg-[#272b33]'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <ChevronLeft className={`h-3 w-3 rotate-180 shrink-0 ${isSel ? 'text-[#00a2ff]' : 'text-zinc-500'}`} />
+                        <ChevronLeft className={`h-3 w-3 rotate-180 shrink-0 ${isPrimary ? 'text-[#00a2ff]' : isMulti ? 'text-amber-400' : 'text-zinc-500'}`} />
                         <span className="truncate">{bm.label}</span>
                       </div>
                       <span className="font-mono text-[9px] text-zinc-500 shrink-0">{boneKeys.length}</span>
@@ -1939,18 +2717,21 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
                   </div>
 
                   {bonesMeta.map((bm, rIdx) => {
-                    const isSel = bm.key === selectedBone;
+                    const isPrimary = bm.key === selectedBone;
+                    const isMulti = selectedBones.includes(bm.key);
                     const boneKeys = activeClip.keyframes.filter((k) => Boolean(k.bones[bm.key]));
                     return (
                       <div
                         key={bm.key}
                         style={{ height: TRACK_ROW_H }}
                         className={`relative border-b border-white/[0.045] -mx-2.5 px-2.5 ${
-                          isSel
+                          isPrimary
                             ? 'bg-[#223042]/75'
-                            : rIdx % 2 === 0
-                              ? 'bg-[#1c1f24]'
-                              : 'bg-[#181b20]'
+                            : isMulti
+                              ? 'bg-[#2c281c]/70'
+                              : rIdx % 2 === 0
+                                ? 'bg-[#1c1f24]'
+                                : 'bg-[#181b20]'
                         }`}
                       >
                         <div className="relative h-full w-full">
@@ -1966,35 +2747,52 @@ export function AnimationStudio({ initialTitanType, onClose }: AnimationStudioPr
                               <button
                                 key={`${bm.key}_${idx}`}
                                 type="button"
-                                title={`${bm.label} @ إطار ${Math.round(kfItem.time * 30)} (${kfItem.time.toFixed(2)}s)`}
-                                onClick={(e) => {
+                                title={`${bm.label} • إطار ${Math.round(kfItem.time * 30)} (${kfItem.time.toFixed(2)}s) • اسحب للتحريك`}
+                                onPointerDown={(e) => {
+                                  if (e.button !== 0) return;
                                   e.stopPropagation();
                                   setPlaying(false);
-                                  setSelectedBone(bm.key);
-                                  setCurrentTime(kfItem.time);
-                                  timeRef.current = kfItem.time;
-                                  if (e.ctrlKey || e.metaKey || e.shiftKey) {
-                                    setSelectedKeys((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(id)) next.delete(id);
-                                      else next.add(id);
-                                      return next;
+                                  const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+                                  selectBone(bm.key, e.ctrlKey || e.metaKey);
+                                  const alreadySel = selectedKeysRef.current.has(id);
+                                  const dragItems: Array<{ bone: BoneTrackKey; fromTime: number }> = [];
+                                  if (alreadySel && selectedKeysRef.current.size > 0) {
+                                    selectedKeysRef.current.forEach((kid) => {
+                                      const parsed = parseKfId(kid);
+                                      if (parsed) dragItems.push({ bone: parsed.bone, fromTime: parsed.time });
                                     });
                                   } else {
-                                    setSelectedKeys(new Set([id]));
+                                    dragItems.push({ bone: bm.key, fromTime: kfItem.time });
                                   }
+                                  kfDragRef.current = {
+                                    startX: e.clientX,
+                                    baseClip: cloneClip(activeClipRef.current),
+                                    baseWasEdited: Boolean(overridesRef.current[activeClipRef.current.id]),
+                                    items: dragItems,
+                                    anchorBone: bm.key,
+                                    anchorTime: kfItem.time,
+                                    moved: false,
+                                    lastDeltaFrames: 0,
+                                    additive,
+                                  };
                                 }}
                                 style={{ left: `${pct}%` }}
-                                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 h-[10px] w-[10px] rotate-45 cursor-pointer border-[1.5px] transition-transform hover:scale-125 z-20 ${
-                                  isKeySelected
-                                    ? 'bg-[#00a2ff] border-white scale-115 shadow-[0_0_9px_rgba(0,162,255,0.9)]'
-                                    : nearHead
-                                      ? 'bg-[#e6f4ff] border-[#00a2ff]'
-                                      : isSel
-                                        ? 'bg-[#2a313b] border-[#7dd3fc]'
-                                        : 'bg-[#23262c] border-[#cfd6e0]'
-                                }`}
-                              />
+                                className="group absolute top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center cursor-grab active:cursor-grabbing z-20"
+                              >
+                                <span
+                                  className={`block h-[10px] w-[10px] rotate-45 border-[1.5px] transition-transform group-hover:scale-125 ${
+                                    isKeySelected
+                                      ? 'bg-[#00a2ff] border-white scale-115 shadow-[0_0_9px_rgba(0,162,255,0.95)]'
+                                      : nearHead
+                                        ? 'bg-[#e6f4ff] border-[#00a2ff]'
+                                        : isPrimary
+                                          ? 'bg-[#2a313b] border-[#7dd3fc]'
+                                          : isMulti
+                                            ? 'bg-[#2e2b20] border-amber-400/90'
+                                            : 'bg-[#23262c] border-[#cfd6e0]'
+                                  }`}
+                                />
+                              </button>
                             );
                           })}
                         </div>

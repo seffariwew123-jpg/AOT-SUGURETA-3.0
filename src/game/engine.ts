@@ -17,6 +17,12 @@ import {
   syncCustomDesignOnRig,
 } from './customTitanData';
 import {
+  CUSTOM_ANIMS_UPDATED_EVENT,
+  applyClipPoseToRigSmooth,
+  getCustomAnimationOverride,
+  reloadCustomAnimationsCache,
+} from './customAnimations';
+import {
   BladeArcTrail,
   createBlueFlameTexture,
   createElectricSparkTexture,
@@ -328,6 +334,8 @@ export class OdmEngine {
   private leftClickDownY = 0;
   private scoutPilotMode: 'none' | 'inside' | 'peek' | 'emerge' | 'emergeLegs' = 'none';
   private scoutPilotPull = 0;
+  private lastAnimDt = 0.016;
+  private wasHumanRunning = false;
   private titanCarcassPos = new THREE.Vector3();
   private titanCarcassYaw = 0;
   private carcassActive = false;
@@ -1441,8 +1449,39 @@ export class OdmEngine {
       this.audio.silenceAll();
       this.exitPointerLock();
     } else {
+      reloadCustomAnimationsCache();
       this.lastTs = performance.now();
     }
+  }
+
+  private onCustomAnimsUpdated = () => {
+    reloadCustomAnimationsCache();
+  };
+
+  private onStorageChanged = (e: StorageEvent) => {
+    if (!e.key || e.key === 'aot_custom_animations_v2') {
+      reloadCustomAnimationsCache();
+    }
+  };
+
+  private applyTitanCustomClip(actionId: string, _timeSec: number, useProgress = false, progress = 0, updateWorld = false): boolean {
+    if (!this.titan.animJoints) return false;
+    const clip = getCustomAnimationOverride(this.titanType, actionId);
+    if (!clip) return false;
+    const opts = useProgress
+      ? { explicitTime: THREE.MathUtils.clamp(progress, 0, 1) * clip.duration, fadeDuration: 0.14 }
+      : { fadeDuration: 0.24 };
+    applyClipPoseToRigSmooth(
+      clip,
+      this.lastAnimDt,
+      this.titanType,
+      this.titan.animJoints as Record<string, THREE.Object3D | undefined>,
+      opts
+    );
+    if (updateWorld) {
+      this.titan.root.updateMatrixWorld(true);
+    }
+    return true;
   }
 
   public applyCustomTitanDesign(design: CustomTitanDesign) {
@@ -2667,6 +2706,29 @@ export class OdmEngine {
       hardeningProgress: this.sparringMode === 'blocking' && this.sparringState === 'idle' ? 1 : 0,
       armoredShellBroken: this.sparringArmorBroken,
     });
+    if (activeRig.animJoints) {
+      const spChar = this.sparringMode === 'armored' ? 'armored' : 'attack';
+      const spAction =
+        action !== 'none'
+          ? action
+          : blocking
+            ? 'block'
+            : 'idle_combat';
+      const spClip = getCustomAnimationOverride(spChar, spAction);
+      if (spClip) {
+        const spOpts =
+          action !== 'none'
+            ? { explicitTime: atkProg * spClip.duration, fadeDuration: 0.12 }
+            : { fadeDuration: 0.22 };
+        applyClipPoseToRigSmooth(
+          spClip,
+          dt,
+          spChar,
+          activeRig.animJoints as Record<string, THREE.Object3D | undefined>,
+          spOpts
+        );
+      }
+    }
   }
 
   public debugTriggerGrabbedSpear() {
@@ -9132,6 +9194,8 @@ export class OdmEngine {
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
     canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('webglcontextlost', this.onContextLost);
+    window.addEventListener(CUSTOM_ANIMS_UPDATED_EVENT, this.onCustomAnimsUpdated);
+    window.addEventListener('storage', this.onStorageChanged);
   }
 
   // ── Hook Aiming (supports towers, ground, AND live Mindless Titans!) ──
@@ -10074,6 +10138,20 @@ export class OdmEngine {
           regenProgress: {},
           pilotMode: 'none',
         });
+        if (this.scout.animJoints) {
+          const gClip = getCustomAnimationOverride('human', this.dead ? 'death' : 'idle');
+          if (gClip) {
+            applyClipPoseToRigSmooth(
+              gClip,
+              dt,
+              'human',
+              this.scout.animJoints as Record<string, THREE.Object3D | undefined>,
+              this.dead
+                ? { explicitTime: this.deathFallProgress * gClip.duration, fadeDuration: 0.16 }
+                : { fadeDuration: 0.22 }
+            );
+          }
+        }
         this.updateBloodAndDebris(dt);
         this.updateSprites(this.titanSteamSprites, dt, 0.72, -6.2, true);
         this.updateSprites(this.dustSprites, dt, 3.0, -0.8, true);
@@ -10187,6 +10265,20 @@ export class OdmEngine {
         regenProgress: {},
         pilotMode: 'none',
       });
+      if (this.scout.animJoints) {
+        const gClip = getCustomAnimationOverride('human', this.dead ? 'death' : 'idle');
+        if (gClip) {
+          applyClipPoseToRigSmooth(
+            gClip,
+            dt,
+            'human',
+            this.scout.animJoints as Record<string, THREE.Object3D | undefined>,
+            this.dead
+              ? { explicitTime: this.deathFallProgress * gClip.duration, fadeDuration: 0.16 }
+              : { fadeDuration: 0.22 }
+          );
+        }
+      }
       if (!this.playerGrabHasBlade && this.playerGrabTrapTimer >= this.PLAYER_GRAB_TRAP_DURATION) {
         this.grabberDecompActive = true;
         this.grabberDecompAge = 19.5; // Starts near bone-only phase right after arm snaps at 40s!
@@ -10503,7 +10595,7 @@ export class OdmEngine {
       const hoppingNow = this.isHopping();
       const sprinting = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
       // Human player walk & sprint speeds only (ODM/hook/gas speeds untouched!)
-      let runSpeed = sprinting ? 14.5 : 8.5;
+      let runSpeed = sprinting ? 21.0 : 8.5;
       if (this.dead || lockedInShifterAnim) {
         runSpeed = 0;
       } else if (isTitan) {
@@ -10645,9 +10737,12 @@ export class OdmEngine {
         }
       } else {
         // Holding Space on ground NEVER boosts or flies!
-        const dampRate = this.dead ? 10 : isTitan ? 11 : 20;
-        this.vel.x = THREE.MathUtils.damp(this.vel.x, _v1.x * runSpeed, dampRate, dt);
-        this.vel.z = THREE.MathUtils.damp(this.vel.z, _v1.z * runSpeed, dampRate, dt);
+        const targetVx = _v1.x * runSpeed;
+        const targetVz = _v1.z * runSpeed;
+        const accelerating = _v1.lengthSq() > 0.01 && Math.hypot(targetVx, targetVz) > horizSpeed;
+        const dampRate = this.dead ? 10 : isTitan ? 11 : accelerating ? 9.5 : 14.5;
+        this.vel.x = THREE.MathUtils.damp(this.vel.x, targetVx, dampRate, dt);
+        this.vel.z = THREE.MathUtils.damp(this.vel.z, targetVz, dampRate, dt);
       }
       this.boostWaveTimer = 0.02;
     } else {
@@ -11729,6 +11824,100 @@ export class OdmEngine {
       pilotPull: this.scoutPilotPull,
       hideHead: this.camViewMode === 'first' && !this.isInTitanForm(),
     });
+    if (this.scout.animJoints && (!this.isInTitanForm() || this.scoutPilotMode !== 'none')) {
+      const isPilotInside = this.scoutPilotMode === 'inside';
+      const isPilotPeek = this.scoutPilotMode === 'peek';
+      const isPilotEmerge = this.scoutPilotMode === 'emerge' || this.scoutPilotMode === 'emergeLegs';
+      const hJoints = this.scout.animJoints as Record<string, THREE.Object3D | undefined>;
+      if (!isPilotInside) {
+        const humanHorizSpd = Math.hypot(this.vel.x, this.vel.z);
+        const shiftHeldRun = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+        const humanSprinting = this.wasHumanRunning
+          ? (shiftHeldRun && humanHorizSpd > 7.5) || humanHorizSpd > 13.5
+          : (shiftHeldRun && humanHorizSpd > 10.8) || humanHorizSpd > 14.0;
+        this.wasHumanRunning = this.grounded && !this.sliding && humanSprinting;
+        const hAction = isPilotPeek
+          ? 'pilotPeek'
+          : isPilotEmerge
+            ? 'pilotEmerge'
+            : this.dead
+              ? 'death'
+              : this.lowerTorsoFatalCrawl
+                ? 'crawl_fatal'
+                : this.isCrawling()
+                  ? 'crawl'
+                  : this.attackType !== 'none'
+                    ? this.attackType
+                    : biteProgress > 0.01
+                      ? 'bite'
+                      : this.reloadingBlades
+                        ? 'reload'
+                        : ejectAnim > 0.01
+                          ? 'ejectBlade'
+                          : this.spearRecoil > 0.05
+                            ? 'spearFire'
+                            : this.spearAimTimer > 0.01
+                              ? 'spearAim'
+                              : freeFalling && freeFallDive > 0.5
+                                ? 'freefall_dive'
+                                : freeFalling
+                                  ? 'freefall'
+                                  : this.sliding
+                                    ? 'slide'
+                                    : this.megadashTimer > 0
+                                      ? 'megadash'
+                                      : anyHook
+                                        ? 'odmFly'
+                                        : !this.grounded
+                                          ? 'jump'
+                                          : this.isHopping()
+                                            ? 'hop'
+                                            : humanHorizSpd > 0.55
+                                              ? humanSprinting
+                                                ? 'run'
+                                                : 'walk'
+                                              : 'idle';
+        const hClip = getCustomAnimationOverride('human', hAction);
+        if (hClip) {
+          const emergeProg =
+            this.scoutPilotMode === 'emerge'
+              ? this.scoutPilotPull * 0.5
+              : 0.5 + this.scoutPilotPull * 0.5;
+          const jumpProg = THREE.MathUtils.clamp((17.5 - this.vel.y) / 35.0, 0, 1);
+          const isExplicit =
+            isPilotEmerge ||
+            hAction === 'jump' ||
+            this.attackType !== 'none' ||
+            biteProgress > 0.01 ||
+            this.reloadingBlades ||
+            ejectAnim > 0.01 ||
+            this.spearRecoil > 0.05 ||
+            this.dead;
+          const explicitTime = isPilotEmerge
+            ? THREE.MathUtils.clamp(emergeProg, 0, 1) * hClip.duration
+            : hAction === 'jump'
+              ? jumpProg * hClip.duration
+              : this.attackType !== 'none'
+                ? attackProgress * hClip.duration
+                : biteProgress > 0.01
+                  ? biteProgress * hClip.duration
+                  : this.reloadingBlades
+                    ? reloadProgress * hClip.duration
+                    : ejectAnim > 0.01
+                      ? ejectAnim * hClip.duration
+                      : this.spearRecoil > 0.05
+                        ? THREE.MathUtils.clamp(1 - this.spearRecoil, 0, 1) * hClip.duration
+                        : this.dead
+                          ? this.deathFallProgress * hClip.duration
+                          : undefined;
+          const isFastCombat = this.attackType !== 'none' || hAction === 'jump' || this.sliding || this.megadashTimer > 0;
+          applyClipPoseToRigSmooth(hClip, dt, 'human', hJoints, {
+            explicitTime: isExplicit ? explicitTime : undefined,
+            fadeDuration: isFastCombat ? 0.1 : 0.24,
+          });
+        }
+      }
+    }
 
     this.updateCamera(dt);
 
@@ -12466,6 +12655,17 @@ export class OdmEngine {
         holdGripActive: this.carcassHoldMode && !this.carcassArmSnapped && this.carcassHoldSide !== 'none',
         titanPartStates: Object.keys(mergedStates).length > 0 ? mergedStates : undefined,
       });
+      const carcassStandHold =
+        !carcassCrawl &&
+        ((this.carcassHoldMode && !this.carcassArmSnapped) ||
+          (this.titanType === 'armored' && !this.titanCarcassExploded));
+      if (decompProg > 0.05) {
+        this.applyTitanCustomClip('decompose', 0, true, decompProg);
+      } else if (carcassStandHold) {
+        this.applyTitanCustomClip('stand_hold', this.elapsed);
+      } else {
+        this.applyTitanCustomClip('death', 0, true, 1);
+      }
       this.titan.root.updateMatrixWorld(true);
       this.titan.napeSocket.getWorldPosition(this._titanNapePos);
       this.titan.chestSocket.getWorldPosition(this._titanChestPos);
@@ -12684,6 +12884,7 @@ export class OdmEngine {
           decomposeProgress: 0,
           boneDecayProgress: 0,
         });
+        this.applyTitanCustomClip('formation', 0, true, 0, true);
       }
       if (this.titanPhaseTimer >= 0.55) {
         this.titanPhase = 'forming';
@@ -12725,6 +12926,7 @@ export class OdmEngine {
         decomposeProgress: 0,
         boneDecayProgress: 0,
       });
+      this.applyTitanCustomClip('formation', 0, true, p);
       this.titan.root.updateMatrixWorld(true);
       this.titan.chestSocket.getWorldPosition(this._titanChestPos);
 
@@ -12814,6 +13016,7 @@ export class OdmEngine {
         decomposeProgress: 0,
         boneDecayProgress: 0,
       });
+      this.applyTitanCustomClip('roar', 0, true, p);
       this.titan.root.updateMatrixWorld(true);
       this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
       this._arcStart.set(-Math.sin(this.playerYaw), 0.15, -Math.cos(this.playerYaw)).normalize();
@@ -13862,6 +14065,71 @@ export class OdmEngine {
                     ) * this.CRYSTAL_EJECT_WAVE
                   : 0,
       });
+      if (this.titan.animJoints) {
+        let tAction: string;
+        let tUseProgress = false;
+        if (this.titanAttackAction !== 'none') {
+          tAction = this.titanAttackAction;
+          tUseProgress = true;
+        } else if (this.titanRoarAbilityTimer > 0) {
+          tAction = this.titanType === 'female' && this.titanRoarIntense ? 'roarIntense' : 'roar';
+          tUseProgress = true;
+        } else if (this.titanBlocking) {
+          tAction = 'block';
+        } else if (this.titanFreeFallDive) {
+          tAction = 'freefall_dive';
+        } else if (this.titanFreeFalling) {
+          tAction = 'freefall';
+        } else if (pen.crawling) {
+          if (!pen.canCrawl || pen.crawlMode === 'immobile') tAction = 'crawl_immobile';
+          else if (pen.crawlHeightStage === 'belly') tAction = 'crawl_chest';
+          else if (pen.crawlMode === 'inchworm') tAction = 'crawl_inchworm';
+          else if (pen.crawlMode === 'stumpWalk') tAction = 'crawl_stumpWalk';
+          else if (pen.crawlArms === 1) tAction = 'crawl_oneArm';
+          else tAction = 'crawl_normal';
+        } else if (tripAmt > 0.05) {
+          tAction = 'tripping';
+        } else if (holdSideNow !== 'none') {
+          const moving = titanPoseSpeed > 1.5;
+          tAction = moving
+            ? holdSideNow === 'left'
+              ? 'hold_walkL'
+              : 'hold_walkR'
+            : holdSideNow === 'left'
+              ? 'hold_idleL'
+              : 'hold_idleR';
+        } else if (pen.limping && titanPoseSpeed > 1.2) {
+          tAction = pen.limpSide < 0 ? 'limpL' : 'limpR';
+        } else if (titanPoseSpeed > 18) {
+          tAction = this.titanCombatMode === 'combat' ? 'sprint' : 'sprint_grab';
+        } else if (titanPoseSpeed > 1.5) {
+          tAction = this.titanCombatMode === 'combat' ? 'walk_combat' : 'walk';
+        } else {
+          tAction = this.titanCombatMode === 'combat' ? 'idle_combat' : 'idle';
+        }
+        const tClip = getCustomAnimationOverride(this.titanType, tAction);
+        if (tClip) {
+          const isRoar = tAction === 'roar' || tAction === 'roarIntense';
+          const tOpts = isRoar
+            ? {
+                explicitTime:
+                  Math.min(1, (this.TITAN_ROAR_DURATION - this.titanRoarAbilityTimer) / this.TITAN_ROAR_DURATION) *
+                  tClip.duration,
+                fadeDuration: 0.14,
+              }
+            : tUseProgress
+              ? { explicitTime: atkProg * tClip.duration, fadeDuration: 0.12 }
+              : { fadeDuration: 0.24 };
+          applyClipPoseToRigSmooth(
+            tClip,
+            dt,
+            this.titanType,
+            this.titan.animJoints as Record<string, THREE.Object3D | undefined>,
+            tOpts
+          );
+          this.titan.root.updateMatrixWorld(true);
+        }
+      }
 
       // Sweeping 3D kick arc ribbon & spiraling air/steam/spark wisps along kicking foot trajectory
       const isHighKickNow = this.titanAttackAction === 'highKick' && atkProg >= 0.18 && atkProg <= 0.80;
@@ -14148,6 +14416,26 @@ export class OdmEngine {
         holdGripActive: this.targetState === 'grabbed',
         faceDamaged: this.titanFaceDamaged,
       });
+      const peekAction = peekPen.crawling
+        ? !peekPen.canCrawl || peekPen.crawlMode === 'immobile'
+          ? 'crawl_immobile'
+          : peekPen.crawlHeightStage === 'belly'
+            ? 'crawl_chest'
+            : peekPen.crawlMode === 'inchworm'
+              ? 'crawl_inchworm'
+              : peekPen.crawlMode === 'stumpWalk'
+                ? 'crawl_stumpWalk'
+                : peekPen.crawlArms === 1
+                  ? 'crawl_oneArm'
+                  : 'crawl_normal'
+        : this.targetState === 'grabbed'
+          ? this.targetHeldSide === 'left'
+            ? 'hold_idleL'
+            : 'hold_idleR'
+          : this.titanCombatMode === 'combat'
+            ? 'idle_combat'
+            : 'idle';
+      this.applyTitanCustomClip(peekAction, this.elapsed, false, 0, true);
       if (this.titanFaceDamaged) {
         this.titanEyeHealTimer = Math.max(0, this.titanEyeHealTimer - dt);
         this.titanFaceBloodTimer -= dt;
@@ -14238,6 +14526,11 @@ export class OdmEngine {
         titanPartStates: tStates,
         titanRegenProgress: tRegens,
       });
+      if (this.titanFallImpacted) {
+        this.applyTitanCustomClip('legBuckle', 0, true, this.titanLegBuckle);
+      } else {
+        this.applyTitanCustomClip('freefall_dive', this.elapsed);
+      }
       this.titan.root.updateMatrixWorld(true);
       this.titan.napePeekSocket.getWorldPosition(this._arcStart);
       this.titan.napeSocket.getWorldPosition(this._titanNapePos);
@@ -14289,6 +14582,7 @@ export class OdmEngine {
         boneDecayProgress: 0,
         exploded: true,
       });
+      this.applyTitanCustomClip('death', 0, true, 1);
       this.titan.root.updateMatrixWorld(true);
       this.titan.napeSeatSocket.getWorldPosition(this._titanNapePos);
       this.titan.napePeekSocket.getWorldPosition(this._arcEnd);
@@ -14382,6 +14676,9 @@ export class OdmEngine {
         holdingSide: this.carcassHoldMode && !this.carcassArmSnapped ? this.carcassHoldSide : 'none',
         holdGripActive: this.carcassHoldMode && !this.carcassArmSnapped && this.carcassHoldSide !== 'none',
       });
+      if (!this.carcassCrawling) {
+        this.applyTitanCustomClip('kneel_exit', 0, true, kneelEase);
+      }
       this.titan.root.updateMatrixWorld(true);
 
       // Massive chest-slam thud & dust shockwave as the Titan collapses flat onto the ground!
@@ -14452,6 +14749,14 @@ export class OdmEngine {
         holdingSide: this.carcassHoldMode && !this.carcassArmSnapped ? this.carcassHoldSide : 'none',
         holdGripActive: this.carcassHoldMode && !this.carcassArmSnapped && this.carcassHoldSide !== 'none',
       });
+      const emergeStandHold =
+        !emergeCrawl &&
+        ((this.carcassHoldMode && !this.carcassArmSnapped) || this.titanType === 'armored');
+      if (emergeStandHold) {
+        this.applyTitanCustomClip('stand_hold', this.elapsed);
+      } else if (!emergeCrawl) {
+        this.applyTitanCustomClip('kneel_exit', 0, true, 1);
+      }
       this.titan.root.updateMatrixWorld(true);
       this.titan.napeSocket.getWorldPosition(this._titanNapePos);
       this.titan.exitSocket.getWorldPosition(this._arcStart);
@@ -14768,6 +15073,19 @@ export class OdmEngine {
       legsToppleDirZ: 0,
       showGear: true,
     });
+    if (this.targetScout.animJoints) {
+      const tsAction = this.targetState === 'thrown' ? 'freefall' : 'idle';
+      const tsClip = getCustomAnimationOverride('human', tsAction);
+      if (tsClip) {
+        applyClipPoseToRigSmooth(
+          tsClip,
+          dt,
+          'human',
+          this.targetScout.animJoints as Record<string, THREE.Object3D | undefined>,
+          { fadeDuration: 0.22 }
+        );
+      }
+    }
   }
 
   private applySkyDarkening() {
@@ -15104,6 +15422,7 @@ export class OdmEngine {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
       dt = rawDt * 0.14;
     }
+    this.lastAnimDt = dt;
     this.elapsed += dt;
 
     this.stepPhysics(dt);
@@ -15140,6 +15459,8 @@ export class OdmEngine {
     canvas.removeEventListener('wheel', this.onWheel);
     canvas.removeEventListener('contextmenu', this.onContextMenu);
     canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    window.removeEventListener(CUSTOM_ANIMS_UPDATED_EVENT, this.onCustomAnimsUpdated);
+    window.removeEventListener('storage', this.onStorageChanged);
 
     this.audio.dispose();
     this.world.dispose();
