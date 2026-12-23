@@ -121,6 +121,8 @@ export interface MindlessTitanInstance {
   vel: THREE.Vector3;
   aiState: MindlessAIState;
   alerted: boolean;
+  screamLureTimer?: number;
+  screamLurePos?: THREE.Vector3;
   isCrawling: boolean;
   grabSide: 'left' | 'right';
   grabMode: MindlessGrabMode;
@@ -149,6 +151,7 @@ export interface MindlessTitanInstance {
   dyingTimer: number;
   deadAge: number;
   headExploded: boolean;
+  fallOnBack?: boolean;
   walkPhase: number;
   idleScanSeed: number;
   hitFlashTimer: number;
@@ -1270,6 +1273,7 @@ export function createMindlessTitan(
     dyingTimer: 0,
     deadAge: 0,
     headExploded: false,
+    fallOnBack: false,
     walkPhase: Math.random() * Math.PI * 2,
     idleScanSeed: Math.random() * 100,
     hitFlashTimer: 0,

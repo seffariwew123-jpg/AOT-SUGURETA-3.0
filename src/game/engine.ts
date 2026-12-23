@@ -4,8 +4,16 @@ import { OdmAudio } from './audio';
 import { TitanLightningSystem } from './lightning';
 import { createScoutRig, AttackType, ScoutRig } from './scout';
 import { createProceduralTextures, TextureSet } from './textures';
+import { createArmoredTitanRig } from './armoredTitan';
 import { createFemaleTitanRig } from './femaleTitan';
 import { createTitanRig, TitanRig } from './titan';
+import {
+  CustomTitanDesign,
+  attachCustomDesignToRig,
+  detachCustomDesignFromRig,
+  loadAllCustomTitanDesigns,
+  syncCustomDesignOnRig,
+} from './customTitanData';
 import {
   BladeArcTrail,
   createBlueFlameTexture,
@@ -56,6 +64,28 @@ import {
   syncMindlessPartVisuals,
   TitanSpecies,
 } from './mindlessTitan';
+import {
+  ActiveSpear,
+  BloodDrop,
+  EjectedBlade,
+  HookState,
+  LimbDebris,
+  LOCK_SNAP_OFFSETS,
+  ShockwaveRing,
+  SoftPuff,
+  SPAWN_POS,
+} from './engineTypes';
+import {
+  computeTitanCombatCaps,
+  computeTitanMovePenalty,
+  createInitialBodyParts,
+  createInitialTitanParts,
+  hasSegmentLineOfSight2D,
+  isTitanPartIntact,
+  isTitanPartWaitingForParent,
+  resolveTitanLandingOutcome,
+} from './titanMath';
+import { computeContinuousTitanSteam } from './titanSteam';
 
 // Pre-allocated math helpers (zero GC per frame)
 const _v1 = new THREE.Vector3();
@@ -82,115 +112,6 @@ const _smokeEmber = new THREE.Color('#5a3d2d');
 const _smokeSoot = new THREE.Color('#1d2028');
 const _smokeAsh = new THREE.Color('#4a4e57');
 
-const LOCK_SNAP_OFFSETS: ReadonlyArray<readonly [number, number]> = [
-  [0, 0],
-  [0.024, 0],
-  [-0.024, 0],
-  [0, 0.026],
-  [0, -0.026],
-];
-
-interface HookState {
-  active: boolean;
-  latched: boolean;
-  anchor: THREE.Vector3;
-  normal: THREE.Vector3;
-  isGround: boolean;
-  collider: TowerCollider | null;
-  targetObject: THREE.Object3D | null;
-  targetLocalPos: THREE.Vector3;
-  targetLocalNormal: THREE.Vector3;
-  mindlessTitanId: number | null;
-  ropeLength: number;
-  extendProgress: number;
-  travelSpeed: number;
-  mesh: THREE.Mesh;
-  claw: THREE.Group;
-}
-
-interface SoftPuff {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  age: number;
-  life: number;
-  scale0: number;
-  scale1: number;
-  startOpacity: number;
-  rot: number;
-  rotVel: number;
-  sprite: THREE.Sprite;
-  mat: THREE.SpriteMaterial;
-}
-
-interface ShockwaveRing {
-  active: boolean;
-  age: number;
-  life: number;
-  scale0: number;
-  scale1: number;
-  billboard: boolean;
-  mesh: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
-}
-
-interface ActiveSpear {
-  mesh: THREE.Group;
-  flameOuter: THREE.Mesh;
-  flameInner: THREE.Mesh;
-  pos: THREE.Vector3;
-  prevPos: THREE.Vector3;
-  vel: THREE.Vector3;
-  dir: THREE.Vector3;
-  p0: THREE.Vector3;
-  p1: THREE.Vector3;
-  p2: THREE.Vector3;
-  curveDuration: number;
-  curveU: number;
-  side: -1 | 1;
-  age: number;
-  dist: number;
-  state: 'charging' | 'flying' | 'stuck';
-  chargeTimer: number;
-  fuseTimer: number;
-  smokeTimer: number;
-  sparkTimer: number;
-  waveTimer: number;
-  targetObject: THREE.Object3D | null;
-  targetLocalPos: THREE.Vector3;
-  targetLocalQuat: THREE.Quaternion;
-  mindlessTitanId: number | null;
-}
-
-interface EjectedBlade {
-  mesh: THREE.Mesh;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  rotVel: THREE.Vector3;
-  age: number;
-  life: number;
-}
-
-interface BloodDrop {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  age: number;
-  life: number;
-  mesh: THREE.Mesh;
-}
-
-interface LimbDebris {
-  mesh: THREE.Mesh;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  rotVel: THREE.Vector3;
-  age: number;
-  life: number;
-}
-
-const SPAWN_POS = new THREE.Vector3(0, 0, 58);
-
 export class OdmEngine {
   private container: HTMLElement;
   private onHud: (snap: HudSnapshot) => void;
@@ -210,6 +131,7 @@ export class OdmEngine {
   private scout: ScoutRig;
   private attackTitan!: TitanRig;
   private femaleTitan!: TitanRig;
+  private armoredTitan!: TitanRig;
   private titan!: TitanRig;
   private lightning!: TitanLightningSystem;
   private hemiLight!: THREE.HemisphereLight;
@@ -241,6 +163,7 @@ export class OdmEngine {
   private sliding = false;
   private momentumSlideActive = false;
   private camFollowDist = 9.0;
+  private camArmDist = 9.0;
   private humanZoomDist = 9.0;
   private titanZoomDist = 76.0;
   private insideOrbitYaw = 0;
@@ -306,6 +229,7 @@ export class OdmEngine {
   private ffRightFootTrail: RibbonTrail;
   private leftBladeTrail: BladeArcTrail;
   private rightBladeTrail: BladeArcTrail;
+  private titanKickTrail: BladeArcTrail;
 
   // Dual 8-segment ODM Sword & Thunder Spear combat state (independent left/right blades!)
   private weaponMode: WeaponMode = 'swords';
@@ -357,6 +281,7 @@ export class OdmEngine {
   private titanPhaseTimer = 0;
   private readonly SHIFTER_REGEN_DURATION = 20.0;
   private readonly TITAN_REGEN_DURATION = 30.0;
+  private readonly ARMORED_PART_REGEN_DURATION = 42.0; // Longer: bone -> muscle -> armor plates!
   private titanCooldown = 0;
   private titanHp = 10000;
   private titanSkyDark = 0;
@@ -408,6 +333,34 @@ export class OdmEngine {
   private carcassHoldMode = false; // true = F hold-exit (stays solid 30s, decays last 10s -> snaps arm bone at 40s!)
   private carcassHoldSide: 'none' | 'left' | 'right' = 'none';
   private carcassArmSnapped = false;
+  private carcassPartStates: Partial<Record<TitanPartKey, PartState>> = {};
+  private carcassCrawling = false;
+  private carcassCrawlArms = 2;
+  private carcassRearLegArmorBroken = false;
+  private carcassRearLegArmorRegen = 0;
+  private archivedCarcasses: {
+    rig: TitanRig;
+    titanType: TitanType;
+    pos: THREE.Vector3;
+    yaw: number;
+    age: number;
+    napeCut: number;
+    holdMode: boolean;
+    holdSide: 'none' | 'left' | 'right';
+    armSnapped: boolean;
+    exploded: boolean;
+    legBuckle: number;
+    faceDamaged: boolean;
+    holdsTarget: boolean;
+    partStates: Partial<Record<TitanPartKey, PartState>>;
+    crawling: boolean;
+    crawlArms: number;
+    rearLegArmorBroken: boolean;
+    rearLegArmorRegen: number;
+  }[] = [];
+  private readonly MAX_ARCHIVED_CARCASSES = 4;
+  private studioPaused = false;
+  private customTitanDesigns: Partial<Record<TitanType, CustomTitanDesign>> = {};
   private readonly CARCASS_HOLD_DURATION = 40.0;
   private readonly CARCASS_HOLD_DECAY_START = 30.0;
 
@@ -423,6 +376,10 @@ export class OdmEngine {
 
   // Human-player Grabbed-by-Titan Escape & Blade-less 40s Trap System
   private grabberTitan!: TitanRig;
+  private grabberArmoredTitan!: TitanRig;
+  private grabberIsArmored = false;
+  private grabberFaceArmorBroken = false;
+  private grabberNapeArmorBroken = false;
   private grabberTitanPos = new THREE.Vector3();
   private grabberTitanYaw = 0;
   private grabberHandSevered = false;
@@ -485,7 +442,61 @@ export class OdmEngine {
   private readonly TITAN_ROAR_DURATION = 3.45;
   private titanRoarDistort = 0;
   private titanRoarWavePulse = 0;
+  private titanRoarIntense = false;
+  private femaleJawTear = 0;
+  private femaleJawTearSteamTimer = 0;
+  private femaleJawTearBloodFired = false;
   private frozenTitan!: TitanRig;
+  private frozenFemaleTitan!: TitanRig;
+  private crystalStatueTitanType: TitanType = 'attack';
+  // Sparring test Titan & C-special ability states
+  private sparringTitan!: TitanRig;
+  private sparringArmoredTitan!: TitanRig;
+  private sparringIceMask!: THREE.Mesh;
+  private sparringIceMaskMat!: THREE.MeshPhysicalMaterial;
+  private sparringActive = false;
+  private sparringMode: 'normal' | 'blocking' | 'iceFace' | 'armored' = 'normal';
+  private sparringState: 'idle' | 'dead' | 'pinned' | 'shoving' | 'catchingLeg' | 'iceBroken' = 'idle';
+  private sparringFaceDamaged = false;
+  private sparringArmorBroken = false;
+  private sparringPartStates: Partial<Record<TitanPartKey, PartState>> = {};
+  private sparringPos = new THREE.Vector3(0, 0, 28);
+  private sparringYaw = Math.PI;
+  private sparringTimer = 0;
+  private sparringDecomp = 0;
+  // Armored Titan states (T sheds rear-leg armor to unlock sprint; Z charges & breaches walls; C ground-slam quake)
+  private armoredLegArmorBroken = false;
+  private armoredLegArmorRegen = 0;
+  private readonly ARMORED_LEG_ARMOR_REGEN_DUR = 20.0;
+  private armoredChargeTimer = 0;
+  private armoredChargeDir = new THREE.Vector3(0, 0, -1);
+  private armoredChargeTrailTimer = 0;
+  private armoredChargeStepTimer = 0;
+  private armoredWallGroup!: THREE.Group;
+  private armoredWallIntact = false;
+  private armoredWallPos = new THREE.Vector3(0, 0, -48);
+  private armoredWallHalfW = 24;
+  private armoredWallHalfD = 3.2;
+  private armoredWallHeight = 44;
+  private readonly ARMORED_WALL_COLLIDER_ID = 'breakable-armored-wall';
+  private armoredMouthSmokeTimer = 0;
+  private collapseImpactFired = false;
+  private titanBullRushTimer = 0;
+  private titanBullRushDir = new THREE.Vector3(0, 0, -1);
+  private titanBullRushTrailTimer = 0;
+  private titanBullRushStepTimer = 0;
+  private titanKickFxTimer = 0;
+  private titanKickPrevFootValid = false;
+  private titanKickPrevFootPos = new THREE.Vector3();
+  private titanTackleVictimType: 'none' | 'sparring' | 'mindless' = 'none';
+  private titanTackleMindlessId: number | null = null;
+  private titanTacklePunch1Fired = false;
+  private titanTacklePunch2Fired = false;
+  private titanTackleSlamFired = false;
+  private titanTacklePos = new THREE.Vector3();
+  private titanLegCatchCenter = new THREE.Vector3();
+  private titanLegCatchStartYaw = 0;
+  private titanLegCatchThrown = false;
   private crystalEnvGroup!: THREE.Group;
   private crystalFreezeSeqActive = false;
   private crystalFreezeSeqTimer = 0;
@@ -725,6 +736,16 @@ export class OdmEngine {
     this.femaleTitan.root.visible = false;
     this.scene.add(this.femaleTitan.root);
 
+    this.armoredTitan = createArmoredTitanRig();
+    this.armoredTitan.root.visible = false;
+    this.scene.add(this.armoredTitan.root);
+
+    // Load any custom sculpted Titan designs previously exported from the Titan Builder Studio
+    this.customTitanDesigns = loadAllCustomTitanDesigns();
+    if (this.customTitanDesigns.attack) attachCustomDesignToRig(this.attackTitan, this.customTitanDesigns.attack);
+    if (this.customTitanDesigns.female) attachCustomDesignToRig(this.femaleTitan, this.customTitanDesigns.female);
+    if (this.customTitanDesigns.armored) attachCustomDesignToRig(this.armoredTitan, this.customTitanDesigns.armored);
+
     this.titan = this.attackTitan;
 
     this.targetScout = createScoutRig(this.textures);
@@ -736,9 +757,62 @@ export class OdmEngine {
     this.grabberTitan.root.visible = false;
     this.scene.add(this.grabberTitan.root);
 
+    this.grabberArmoredTitan = createArmoredTitanRig();
+    this.grabberArmoredTitan.root.visible = false;
+    this.scene.add(this.grabberArmoredTitan.root);
+
     this.frozenTitan = createTitanRig();
     this.frozenTitan.root.visible = false;
     this.scene.add(this.frozenTitan.root);
+
+    this.frozenFemaleTitan = createFemaleTitanRig();
+    this.frozenFemaleTitan.root.visible = false;
+    this.scene.add(this.frozenFemaleTitan.root);
+
+    this.sparringTitan = createTitanRig();
+    this.sparringTitan.root.visible = false;
+    this.sparringArmoredTitan = createArmoredTitanRig();
+    this.sparringArmoredTitan.root.visible = false;
+    this.scene.add(this.sparringArmoredTitan.root);
+
+    // Breakable masonry wall for Armored Titan Z-charge testing (visible in Armored mode!)
+    this.armoredWallGroup = new THREE.Group();
+    const wStoneMat = new THREE.MeshStandardMaterial({ color: '#b7ac9a', roughness: 0.9, metalness: 0.04 });
+    const wDarkMat = new THREE.MeshStandardMaterial({ color: '#8f8472', roughness: 0.92, metalness: 0.04 });
+    for (let row = 0; row < 5; row++) {
+      for (let col = -3; col <= 3; col++) {
+        const b = new THREE.Mesh(
+          new THREE.BoxGeometry(6.9, 8.6, 6.2),
+          (row + col) % 2 === 0 ? wStoneMat : wDarkMat
+        );
+        b.position.set(col * 7.0, 4.3 + row * 8.7, 0);
+        b.castShadow = true;
+        b.receiveShadow = true;
+        this.armoredWallGroup.add(b);
+      }
+    }
+    this.armoredWallGroup.visible = false;
+    this.scene.add(this.armoredWallGroup);
+    this.sparringIceMaskMat = new THREE.MeshPhysicalMaterial({
+      color: '#bae6fd',
+      emissive: '#38bdf8',
+      emissiveIntensity: 0.32,
+      roughness: 0.08,
+      metalness: 0.12,
+      transmission: 0.65,
+      transparent: true,
+      opacity: 0.86,
+      thickness: 0.8,
+      ior: 1.52,
+      flatShading: true,
+    });
+    const iceMaskGeo = new THREE.DodecahedronGeometry(1.42, 0);
+    iceMaskGeo.scale(1.06, 1.18, 0.72);
+    this.sparringIceMask = new THREE.Mesh(iceMaskGeo, this.sparringIceMaskMat);
+    this.sparringIceMask.position.set(0, 0.15, -0.78);
+    this.sparringIceMask.visible = false;
+    this.sparringTitan.headSocket.add(this.sparringIceMask);
+    this.scene.add(this.sparringTitan.root);
 
     this.crystalEnvGroup = new THREE.Group();
     this.crystalEnvGroup.visible = false;
@@ -834,6 +908,13 @@ export class OdmEngine {
       tipColor: '#e0f2fe',
       opacity: 0.85,
     });
+    this.titanKickTrail = new BladeArcTrail({
+      maxPoints: 42,
+      maxAge: 0.28,
+      baseColor: '#f1f5f9',
+      tipColor: '#fda4af',
+      opacity: 0.88,
+    });
     this.scene.add(
       this.centerTrail.mesh,
       this.leftDrumTrail.mesh,
@@ -845,7 +926,8 @@ export class OdmEngine {
       this.ffLeftFootTrail.mesh,
       this.ffRightFootTrail.mesh,
       this.leftBladeTrail.mesh,
-      this.rightBladeTrail.mesh
+      this.rightBladeTrail.mesh,
+      this.titanKickTrail.mesh
     );
 
     this.bladeMaxDurability = this.rollBladeDurability();
@@ -1347,6 +1429,90 @@ export class OdmEngine {
     this.pushHud();
   }
 
+  public setStudioPaused(paused: boolean) {
+    this.studioPaused = paused;
+    if (paused) {
+      this.audio.silenceAll();
+      this.exitPointerLock();
+    } else {
+      this.lastTs = performance.now();
+    }
+  }
+
+  public applyCustomTitanDesign(design: CustomTitanDesign) {
+    this.customTitanDesigns[design.targetType] = design;
+    const targetRig =
+      design.targetType === 'female'
+        ? this.femaleTitan
+        : design.targetType === 'armored'
+          ? this.armoredTitan
+          : this.attackTitan;
+    attachCustomDesignToRig(targetRig, design);
+  }
+
+  public clearCustomTitanDesign(type: TitanType) {
+    delete this.customTitanDesigns[type];
+    const targetRig =
+      type === 'female'
+        ? this.femaleTitan
+        : type === 'armored'
+          ? this.armoredTitan
+          : this.attackTitan;
+    detachCustomDesignFromRig(targetRig);
+  }
+
+  private syncCustomTitanOverlays() {
+    const activeDesign = this.customTitanDesigns[this.titanType] ?? null;
+    if (activeDesign) {
+      const useCarcass =
+        this.carcassActive && (this.titanPhase === 'cooldown' || this.titanPhase === 'human');
+      let stMap: Partial<Record<TitanPartKey, PartState>> | undefined;
+      if (useCarcass || this.titanPhase === 'kneeling' || this.titanPhase === 'emerging') {
+        stMap = this.carcassPartStates;
+        if (this.carcassHoldMode && this.carcassArmSnapped && this.carcassHoldSide !== 'none') {
+          stMap = { ...this.carcassPartStates };
+          if (this.carcassHoldSide === 'left') {
+            stMap.leftLowerArm = 'severed';
+            stMap.leftHand = 'severed';
+          } else {
+            stMap.rightLowerArm = 'severed';
+            stMap.rightHand = 'severed';
+          }
+        }
+      } else {
+        stMap = {};
+        const keys = Object.keys(this.titanParts) as TitanPartKey[];
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          stMap[k] = this.titanParts[k].state;
+        }
+      }
+      syncCustomDesignOnRig(
+        this.titan,
+        activeDesign,
+        stMap,
+        useCarcass || this.titanPhase === 'explodeExit' ? this.titanCarcassExploded : false
+      );
+    }
+    for (let i = 0; i < this.archivedCarcasses.length; i++) {
+      const c = this.archivedCarcasses[i];
+      const d = this.customTitanDesigns[c.titanType] ?? null;
+      if (!d) continue;
+      let st = c.partStates;
+      if (c.holdMode && c.armSnapped && c.holdSide !== 'none') {
+        st = { ...c.partStates };
+        if (c.holdSide === 'left') {
+          st.leftLowerArm = 'severed';
+          st.leftHand = 'severed';
+        } else {
+          st.rightLowerArm = 'severed';
+          st.rightHand = 'severed';
+        }
+      }
+      syncCustomDesignOnRig(c.rig, d, st, c.exploded);
+    }
+  }
+
   public toggleLock() {
     this.lockEnabled = !this.lockEnabled;
     if (this.lockEnabled) {
@@ -1474,15 +1640,7 @@ export class OdmEngine {
   }
 
   private createInitialBodyParts(): BodyPartsMap {
-    return {
-      head: { hp: 100, maxHp: 100, state: 'ok' },
-      upperTorso: { hp: 100, maxHp: 100, state: 'ok' },
-      lowerTorso: { hp: 100, maxHp: 100, state: 'ok' },
-      leftArm: { hp: 65, maxHp: 65, state: 'ok' },
-      rightArm: { hp: 65, maxHp: 65, state: 'ok' },
-      leftLeg: { hp: 65, maxHp: 65, state: 'ok' },
-      rightLeg: { hp: 65, maxHp: 65, state: 'ok' },
-    };
+    return createInitialBodyParts();
   }
 
   private isInTitanForm(): boolean {
@@ -1522,7 +1680,7 @@ export class OdmEngine {
   }
 
   private getTitanMaxHp(): number {
-    return this.titanType === 'female' ? 8000 : 10000;
+    return this.titanType === 'armored' ? 15000 : this.titanType === 'female' ? 8000 : 10000;
   }
 
   public fillTitanHp() {
@@ -1531,23 +1689,7 @@ export class OdmEngine {
   }
 
   private createInitialTitanParts(): TitanPartsMap {
-    return {
-      head: { hp: 100, maxHp: 100, state: 'ok' },
-      upperTorso: { hp: 100, maxHp: 100, state: 'ok' },
-      lowerTorso: { hp: 100, maxHp: 100, state: 'ok' },
-      leftUpperArm: { hp: 100, maxHp: 100, state: 'ok' },
-      leftLowerArm: { hp: 100, maxHp: 100, state: 'ok' },
-      leftHand: { hp: 100, maxHp: 100, state: 'ok' },
-      rightUpperArm: { hp: 100, maxHp: 100, state: 'ok' },
-      rightLowerArm: { hp: 100, maxHp: 100, state: 'ok' },
-      rightHand: { hp: 100, maxHp: 100, state: 'ok' },
-      leftUpperLeg: { hp: 100, maxHp: 100, state: 'ok' },
-      leftLowerLeg: { hp: 100, maxHp: 100, state: 'ok' },
-      leftFoot: { hp: 100, maxHp: 100, state: 'ok' },
-      rightUpperLeg: { hp: 100, maxHp: 100, state: 'ok' },
-      rightLowerLeg: { hp: 100, maxHp: 100, state: 'ok' },
-      rightFoot: { hp: 100, maxHp: 100, state: 'ok' },
-    };
+    return createInitialTitanParts();
   }
 
   private getTitanPartWorldPos(part: TitanPartKey, out: THREE.Vector3) {
@@ -1564,13 +1706,20 @@ export class OdmEngine {
     ) {
       return;
     }
-    // Hardening (T) protects Hands, Lower Arms & Nape from blades — ONLY Upper Arm can be severed!
+    // Hardening (T) protects Hands & Lower Arms (and Feet/Lower Legs for Female Titan!) from blades
+    const isFemaleHardLegProtected =
+      this.titanType === 'female' &&
+      (part === 'leftFoot' ||
+        part === 'rightFoot' ||
+        part === 'leftLowerLeg' ||
+        part === 'rightLowerLeg');
     if (
       this.titanHardened &&
       (part === 'leftHand' ||
         part === 'rightHand' ||
         part === 'leftLowerArm' ||
-        part === 'rightLowerArm')
+        part === 'rightLowerArm' ||
+        isFemaleHardLegProtected)
     ) {
       const pos = new THREE.Vector3();
       this.getTitanPartWorldPos(part, pos);
@@ -1579,7 +1728,11 @@ export class OdmEngine {
       }
       this.audio.playElectricCrackle(0.5);
       this.camShake = Math.max(this.camShake, 0.25);
-      this.setHardeningMsg('الجزء متصلّب ومحصّن ضد السيوف! اقطع الذراع العلوية فقط');
+      this.setHardeningMsg(
+        this.titanType === 'female'
+          ? 'الجزء متصلّب ومحصّن ضد السيوف! (اليدين والقدمين متصلّبتين)'
+          : 'الجزء متصلّب ومحصّن ضد السيوف! اقطع الذراع العلوية فقط'
+      );
       return;
     }
     const p = this.titanParts[part];
@@ -1593,25 +1746,25 @@ export class OdmEngine {
 
     markRegen(part);
     if (part === 'leftUpperArm') {
-      if (this.titanParts.leftLowerArm.state === 'ok') markRegen('leftLowerArm');
-      if (this.titanParts.leftHand.state === 'ok') markRegen('leftHand');
+      markRegen('leftLowerArm');
+      markRegen('leftHand');
     } else if (part === 'leftLowerArm') {
-      if (this.titanParts.leftHand.state === 'ok') markRegen('leftHand');
+      markRegen('leftHand');
     } else if (part === 'rightUpperArm') {
-      if (this.titanParts.rightLowerArm.state === 'ok') markRegen('rightLowerArm');
-      if (this.titanParts.rightHand.state === 'ok') markRegen('rightHand');
+      markRegen('rightLowerArm');
+      markRegen('rightHand');
     } else if (part === 'rightLowerArm') {
-      if (this.titanParts.rightHand.state === 'ok') markRegen('rightHand');
+      markRegen('rightHand');
     } else if (part === 'leftUpperLeg') {
-      if (this.titanParts.leftLowerLeg.state === 'ok') markRegen('leftLowerLeg');
-      if (this.titanParts.leftFoot.state === 'ok') markRegen('leftFoot');
+      markRegen('leftLowerLeg');
+      markRegen('leftFoot');
     } else if (part === 'leftLowerLeg') {
-      if (this.titanParts.leftFoot.state === 'ok') markRegen('leftFoot');
+      markRegen('leftFoot');
     } else if (part === 'rightUpperLeg') {
-      if (this.titanParts.rightLowerLeg.state === 'ok') markRegen('rightLowerLeg');
-      if (this.titanParts.rightFoot.state === 'ok') markRegen('rightFoot');
+      markRegen('rightLowerLeg');
+      markRegen('rightFoot');
     } else if (part === 'rightLowerLeg') {
-      if (this.titanParts.rightFoot.state === 'ok') markRegen('rightFoot');
+      markRegen('rightFoot');
     } else if (part === 'lowerTorso') {
       const lowerDeps: TitanPartKey[] = [
         'leftUpperLeg',
@@ -1622,8 +1775,26 @@ export class OdmEngine {
         'rightFoot',
       ];
       for (const dk of lowerDeps) {
-        if (this.titanParts[dk].state === 'ok') markRegen(dk);
+        markRegen(dk);
       }
+    }
+
+    // Armored Titan: losing a lower leg (or upper leg / lower torso) shatters lower-leg armor immediately!
+    if (
+      this.titanType === 'armored' &&
+      (part === 'leftLowerLeg' ||
+        part === 'rightLowerLeg' ||
+        part === 'leftUpperLeg' ||
+        part === 'rightUpperLeg' ||
+        part === 'lowerTorso')
+    ) {
+      this.armoredLegArmorBroken = true;
+      this.armoredLegArmorRegen = 0;
+      const armorPos = new THREE.Vector3();
+      this.getTitanPartWorldPos(part, armorPos);
+      this.spawnArmorShardBurst(armorPos, 18, 16.0);
+      this.audio.playArmorShatter(1.3);
+      this.setHardeningMsg('تحطّم درع الساقين فوراً مع فقدان الساق — سيُعاد بناؤه بعد العضلات!');
     }
 
     // All damage hits the Titan, NEVER the protected human player inside!
@@ -1649,6 +1820,8 @@ export class OdmEngine {
     this.titanParts = this.createInitialTitanParts();
     this.titanRegenTimers = {};
     this.titanHp = this.getTitanMaxHp();
+    this.armoredLegArmorBroken = false;
+    this.armoredLegArmorRegen = 0;
     this.titanTripTimer = 0;
     this.titanTripBuild = 0;
     this.titanFaceDamaged = false;
@@ -1656,32 +1829,17 @@ export class OdmEngine {
     this.pushHud();
   }
 
+  private getTitanPartRegenDuration(): number {
+    return this.titanType === 'armored' ? this.ARMORED_PART_REGEN_DURATION : this.TITAN_REGEN_DURATION;
+  }
+
   private isTitanPartWaitingForParent(part: TitanPartKey): boolean {
-    const lt = this.titanParts.lowerTorso;
-    const lowerTorsoBlocked =
-      lt.state === 'severed' ||
-      (lt.state === 'regenerating' &&
-        (this.titanRegenTimers.lowerTorso ?? 0) / this.TITAN_REGEN_DURATION < 0.35);
-    const parentIncomplete = (pk: TitanPartKey): boolean => {
-      const pSt = this.titanParts[pk].state;
-      if (pSt === 'severed') return true;
-      if (pSt === 'regenerating') {
-        return (this.titanRegenTimers[pk] ?? 0) / this.TITAN_REGEN_DURATION < 0.35;
-      }
-      return false;
-    };
-    if (part === 'leftLowerArm') return parentIncomplete('leftUpperArm');
-    if (part === 'leftHand') return parentIncomplete('leftUpperArm') || parentIncomplete('leftLowerArm');
-    if (part === 'rightLowerArm') return parentIncomplete('rightUpperArm');
-    if (part === 'rightHand') return parentIncomplete('rightUpperArm') || parentIncomplete('rightLowerArm');
-    if (part === 'leftUpperLeg' || part === 'rightUpperLeg') return lowerTorsoBlocked;
-    if (part === 'leftLowerLeg') return lowerTorsoBlocked || parentIncomplete('leftUpperLeg');
-    if (part === 'leftFoot')
-      return lowerTorsoBlocked || parentIncomplete('leftUpperLeg') || parentIncomplete('leftLowerLeg');
-    if (part === 'rightLowerLeg') return lowerTorsoBlocked || parentIncomplete('rightUpperLeg');
-    if (part === 'rightFoot')
-      return lowerTorsoBlocked || parentIncomplete('rightUpperLeg') || parentIncomplete('rightLowerLeg');
-    return false;
+    return isTitanPartWaitingForParent(
+      this.titanParts,
+      this.titanRegenTimers,
+      this.getTitanPartRegenDuration(),
+      part
+    );
   }
 
   public debugTeleportToSky() {
@@ -1757,36 +1915,15 @@ export class OdmEngine {
   }
 
   private isTitanIntact(part: TitanPartKey): boolean {
-    const st = this.titanParts[part].state;
-    return st === 'ok' || st === 'damaged';
+    return isTitanPartIntact(this.titanParts, part);
   }
 
   private getTitanMovePenalty() {
-    const armL = this.isTitanIntact('leftUpperArm');
-    const armR = this.isTitanIntact('rightUpperArm');
-    const legL = this.isTitanIntact('leftUpperLeg') && this.isTitanIntact('leftLowerLeg');
-    const legR = this.isTitanIntact('rightUpperLeg') && this.isTitanIntact('rightLowerLeg');
-    const footL = this.isTitanIntact('leftFoot');
-    const footR = this.isTitanIntact('rightFoot');
-    const lowerOk = this.isTitanIntact('lowerTorso');
-
-    const crawling = !lowerOk || (!legL && !legR);
-    const crawlArms = (armL ? 1 : 0) + (armR ? 1 : 0);
-    const missingLeg = !legL || !legR;
-    const footOnlyInjured = !crawling && !missingLeg && (!footL || !footR);
-    const limping = !crawling && (missingLeg || footOnlyInjured);
-    const limpSide: -1 | 0 | 1 = !limping ? 0 : !legL || !footL ? -1 : 1;
-    const armless = !armL && !armR;
-    return { crawling, crawlArms, limping, missingLeg, footOnlyInjured, limpSide, armless };
+    return computeTitanMovePenalty(this.titanParts);
   }
 
   private getTitanCombatCaps() {
-    const canLeftArmPunch = this.isTitanIntact('leftUpperArm') && this.isTitanIntact('leftLowerArm');
-    const canRightArmPunch = this.isTitanIntact('rightUpperArm') && this.isTitanIntact('rightLowerArm');
-    const canBlock = canLeftArmPunch && canRightArmPunch;
-    const canLeftKick = this.isTitanIntact('leftUpperLeg') && this.isTitanIntact('leftLowerLeg');
-    const canRightKick = this.isTitanIntact('rightUpperLeg') && this.isTitanIntact('rightLowerLeg');
-    return { canLeftArmPunch, canRightArmPunch, canBlock, canLeftKick, canRightKick };
+    return computeTitanCombatCaps(this.titanParts);
   }
 
   private spawnKickRockBurst(origin: THREE.Vector3, forward: THREE.Vector3) {
@@ -1835,6 +1972,61 @@ export class OdmEngine {
     }
   }
 
+  private spawnKickImpactBurst(
+    origin: THREE.Vector3,
+    forward: THREE.Vector3,
+    power: number,
+    hardened: boolean
+  ) {
+    // Three staggered directional sonic shockwaves (razor core -> mid pressure wave -> wide outer cone)
+    const coreColor = hardened ? '#e0f2fe' : '#ffffff';
+    const midColor = hardened ? '#38bdf8' : '#fef08a';
+    const outerColor = hardened ? '#0284c7' : '#e6d5bc';
+
+    this.spawnShockwave(origin, forward, 1.8 * power, 24.0 * power, 0.36, coreColor, true);
+    _v1.copy(origin).addScaledVector(forward, 2.4 * power);
+    this.spawnShockwave(_v1, forward, 2.6 * power, 32.0 * power, 0.52, midColor, false);
+    _v1.copy(origin).addScaledVector(forward, 5.2 * power);
+    this.spawnShockwave(_v1, forward, 3.2 * power, 42.0 * power, 0.68, outerColor, false);
+
+    // Dense directional wind/steam blast cone + hot friction or electric cyan sparks
+    const steamCount = Math.round(14 * Math.min(1.8, power));
+    for (let i = 0; i < steamCount; i++) {
+      this.spawnSprite(
+        this.titanSteamSprites,
+        origin,
+        forward,
+        28 * power,
+        14 * power + Math.random() * 10,
+        2.8 * Math.min(1.3, power),
+        12.5 * Math.min(1.4, power),
+        0.95,
+        0.54
+      );
+    }
+    const sparkCount = Math.round(16 * Math.min(1.8, power));
+    for (let i = 0; i < sparkCount; i++) {
+      this.spawnSprite(
+        hardened ? this.blueSparkSprites : this.sparkSprites,
+        origin,
+        forward,
+        34 * power,
+        16 * power + Math.random() * 14,
+        1.55,
+        0.3,
+        0.95,
+        0.44
+      );
+    }
+    if (hardened) {
+      this.ensureSharedDiamondChunkMaterials();
+      const shards = Math.min(14, Math.round(8 * power));
+      for (let i = 0; i < shards; i++) {
+        this.spawnDiamondShatterChunk(origin, forward, 0.95 * Math.min(1.4, power));
+      }
+    }
+  }
+
   public respawnTargetScout() {
     this.targetPos.set(
       this.pos.x - Math.sin(this.playerYaw) * 24,
@@ -1845,6 +2037,9 @@ export class OdmEngine {
     this.targetYaw = this.playerYaw + Math.PI;
     this.targetState = 'idle';
     this.targetHeldSide = 'none';
+    for (let i = 0; i < this.archivedCarcasses.length; i++) {
+      this.archivedCarcasses[i].holdsTarget = false;
+    }
     this.targetRespawnTimer = 0;
     this.targetStunTimer = 0;
     if (this.role === 'shifter') {
@@ -1969,6 +2164,497 @@ export class OdmEngine {
     this.pushHud();
   }
 
+  private ensureReadyTitanForTest(type: TitanType) {
+    if (this.role !== 'shifter' || this.titanType !== type) {
+      this.setRole('shifter', type);
+    }
+    this.titanPhase = 'titan';
+    this.titanPhaseTimer = 0;
+    this.titanHp = this.getTitanMaxHp();
+    this.titanParts = this.createInitialTitanParts();
+    this.titanRegenTimers = {};
+    this.titanTripTimer = 0;
+    this.titanBlocking = false;
+    this.titanAttackAction = 'none';
+    this.titanAttackTimer = 0;
+    this.titanAttackFxFired = false;
+    this.titanFreeFalling = false;
+    this.titanCombatMode = 'combat';
+    this.crystalFreezeSeqActive = false;
+    this.grounded = true;
+    this.pos.set(0, 0, 0);
+    this.vel.set(0, 0, 0);
+    this.playerYaw = 0;
+    this.camYaw = 0;
+    this.camPitch = 0.08;
+    this.titanHardened = false;
+    this.titanHardeningTimer = 0;
+    this.titanHardeningAnim = 0;
+    this.femaleJawTear = 0;
+    this.femaleJawTearSteamTimer = 0;
+    this.femaleJawTearBloodFired = false;
+    this.titanRoarIntense = false;
+    this.sparringIceMask.visible = false;
+    this.scout.root.visible = false;
+    this.attackTitan.root.visible = type === 'attack';
+    this.femaleTitan.root.visible = type === 'female';
+    this.armoredTitan.root.visible = type === 'armored';
+    this.titan =
+      type === 'female' ? this.femaleTitan : type === 'armored' ? this.armoredTitan : this.attackTitan;
+  }
+
+  private removeBreakableArmoredWallCollider() {
+    const idx = this.world.colliders.findIndex((c) => c.id === this.ARMORED_WALL_COLLIDER_ID);
+    if (idx >= 0) {
+      this.world.colliders.splice(idx, 1);
+      this.mindlessStaticColliders = null;
+    }
+  }
+
+  private spawnBreakableArmoredWall(distAhead = 52.0) {
+    const fwdX = -Math.sin(this.playerYaw);
+    const fwdZ = -Math.cos(this.playerYaw);
+    this.armoredWallPos.set(this.pos.x + fwdX * distAhead, 0, this.pos.z + fwdZ * distAhead);
+    this.armoredWallGroup.position.copy(this.armoredWallPos);
+    this.armoredWallGroup.rotation.y = this.playerYaw;
+    this.armoredWallGroup.visible = true;
+    this.armoredWallIntact = true;
+    // Register real solid mass collider so humans, Titans & mindless Titans cannot clip through it!
+    this.removeBreakableArmoredWallCollider();
+    const cosY = Math.abs(Math.cos(this.playerYaw));
+    const sinY = Math.abs(Math.sin(this.playerYaw));
+    const halfW = this.armoredWallHalfW * cosY + this.armoredWallHalfD * sinY;
+    const halfD = this.armoredWallHalfW * sinY + this.armoredWallHalfD * cosY;
+    this.world.colliders.push({
+      id: this.ARMORED_WALL_COLLIDER_ID,
+      x: this.armoredWallPos.x,
+      z: this.armoredWallPos.z,
+      halfW,
+      halfD,
+      height: this.armoredWallHeight,
+    });
+    this.mindlessStaticColliders = null;
+  }
+
+  private shatterBreakableArmoredWall(forward: THREE.Vector3) {
+    if (!this.armoredWallIntact) return;
+    this.armoredWallIntact = false;
+    this.armoredWallGroup.visible = false;
+    this.removeBreakableArmoredWallCollider();
+    this.audio.playArmorShatter(1.45);
+    this.audio.playGroundSlamQuake();
+    this.camShake = Math.max(this.camShake, 1.85);
+    _v1.set(this.armoredWallPos.x, 18.0, this.armoredWallPos.z);
+    this.spawnShockwave(_v1, forward, 6.0, 68.0, 0.72, '#e7d7be', true);
+    for (let i = 0; i < 24; i++) {
+      this.spawnSprite(
+        this.dustSprites,
+        _v2.set(
+          this.armoredWallPos.x + (Math.random() - 0.5) * 36,
+          4 + Math.random() * 32,
+          this.armoredWallPos.z + (Math.random() - 0.5) * 8
+        ),
+        forward,
+        24 + Math.random() * 18,
+        14 + Math.random() * 12,
+        6.5,
+        20.0,
+        1.2,
+        0.78
+      );
+    }
+    const wallColors = ['#b7ac9a', '#8f8472', '#cfc4b2', '#6f6556'];
+    for (let i = 0; i < 36; i++) {
+      const s = 1.1 + Math.random() * 2.2;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(s, s * (0.7 + Math.random() * 0.55), s * 0.9),
+        new THREE.MeshStandardMaterial({
+          color: wallColors[i % wallColors.length],
+          roughness: 0.9,
+        })
+      );
+      const pos = new THREE.Vector3(
+        this.armoredWallPos.x + (Math.random() - 0.5) * 38,
+        3.0 + Math.random() * 34,
+        this.armoredWallPos.z + (Math.random() - 0.5) * 6
+      );
+      mesh.position.copy(pos);
+      this.scene.add(mesh);
+      const speed = 28 + Math.random() * 34;
+      this.limbDebris.push({
+        mesh,
+        pos,
+        vel: new THREE.Vector3(
+          forward.x * speed + (Math.random() - 0.5) * 26,
+          6 + Math.random() * 18,
+          forward.z * speed + (Math.random() - 0.5) * 26
+        ),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8
+        ),
+        age: 0,
+        life: 3.4,
+      });
+    }
+    this.setHardeningMsg('تم اختراق وتحطيم الجدار!');
+  }
+
+  private spawnArmorShardBurst(origin: THREE.Vector3, count: number, spread = 18.0) {
+    const colors = ['#c3b18a', '#a8946f', '#dfd2b2', '#6e5f43'];
+    for (let i = 0; i < count; i++) {
+      const s = 0.55 + Math.random() * 0.95;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(s * 1.15, s * 0.45, s * 0.95),
+        new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.65, metalness: 0.12 })
+      );
+      const pos = origin.clone();
+      pos.x += (Math.random() - 0.5) * 3.0;
+      pos.y = Math.max(0.4, pos.y + (Math.random() - 0.5) * 3.0);
+      pos.z += (Math.random() - 0.5) * 3.0;
+      mesh.position.copy(pos);
+      this.scene.add(mesh);
+      this.limbDebris.push({
+        mesh,
+        pos,
+        vel: new THREE.Vector3(
+          (Math.random() - 0.5) * spread * 2,
+          6 + Math.random() * 16,
+          (Math.random() - 0.5) * spread * 2
+        ),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 14
+        ),
+        age: 0,
+        life: 2.3,
+      });
+    }
+  }
+
+  private spawnSparringTitan(mode: 'normal' | 'blocking' | 'iceFace' | 'armored', distAhead: number) {
+    const fwdX = -Math.sin(this.playerYaw);
+    const fwdZ = -Math.cos(this.playerYaw);
+    this.sparringActive = true;
+    this.sparringMode = mode;
+    this.sparringState = 'idle';
+    this.sparringFaceDamaged = false;
+    this.sparringArmorBroken = false;
+    this.sparringPartStates = {};
+    this.sparringTimer = 0;
+    this.sparringDecomp = 0;
+    this.sparringPos.set(this.pos.x + fwdX * distAhead, 0, this.pos.z + fwdZ * distAhead);
+    this.sparringYaw = this.playerYaw + Math.PI;
+    const isArmored = mode === 'armored';
+    this.sparringTitan.root.visible = !isArmored;
+    this.sparringArmoredTitan.root.visible = isArmored;
+    const rig = isArmored ? this.sparringArmoredTitan : this.sparringTitan;
+    rig.root.position.copy(this.sparringPos);
+    rig.root.rotation.y = this.sparringYaw;
+    this.sparringIceMask.visible = mode === 'iceFace';
+  }
+
+  public debugTestFemaleKick(armored: boolean, hardened?: boolean) {
+    const keepHard =
+      hardened !== undefined
+        ? hardened
+        : this.role === 'shifter' && this.titanType === 'female' && this.titanHardened;
+    this.ensureReadyTitanForTest('female');
+    if (keepHard) {
+      this.titanHardened = true;
+      this.titanHardeningTimer = this.TITAN_HARDENING_DURATION;
+      this.titanHardeningAnim = 1;
+    }
+    this.spawnSparringTitan(armored ? 'blocking' : 'normal', 21.5);
+    this.setHardeningMsg(
+      armored
+        ? keepHard
+          ? 'تجربة ركلة C (دفاع F + تصلّب T): اختراق الدرع وتمزيق الساعدين وتفجير الرأس!'
+          : 'تجربة ركلة C (دفاع F بدون تصلّب): سيمسك رجلك ويدوّرك ويرميك!'
+        : 'تجربة ركلة C (عملاق عادي): تفجير الرأس OneShot!'
+    );
+    this.triggerFemaleHighKick();
+  }
+
+  public debugTestFemaleKickVsArmored() {
+    this.ensureReadyTitanForTest('female');
+    this.spawnSparringTitan('armored', 21.5);
+    this.setHardeningMsg('ركلة الأنثى ضد المدرّع: الركلة الأولى تكسر الدرع فقط، والثانية تفجّر الرأس!');
+    this.triggerFemaleHighKick();
+  }
+
+  public debugTestArmoredChargeWall() {
+    this.ensureReadyTitanForTest('armored');
+    this.spawnBreakableArmoredWall(48.0);
+    this.setHardeningMsg('تجربة اندفاع المدرّع (Z): اختراق وتحطيم الجدار!');
+    this.triggerArmoredCharge();
+  }
+
+  public debugTestArmoredSlam() {
+    this.ensureReadyTitanForTest('armored');
+    this.setHardeningMsg('تجربة خبطة الأرض المدرّع (C): تكسير الأرض وإخراج الصخور!');
+    this.triggerArmoredSlam();
+  }
+
+  public debugTestAttackTackle(hardened: boolean) {
+    this.ensureReadyTitanForTest('attack');
+    if (hardened) {
+      this.titanHardened = true;
+      this.titanHardeningTimer = this.TITAN_HARDENING_DURATION;
+      this.titanHardeningAnim = 1;
+    }
+    this.spawnSparringTitan('normal', 26.0);
+    this.setHardeningMsg(
+      hardened
+        ? 'تجربة هجمة C (تصلّب يديك T): مسك وإسقاط وتفجير الوجه وإظهار اللسان!'
+        : 'تجربة هجمة C (عادي بدون T): مسك وإسقاط وضرر قوي بدون تفجير الوجه!'
+    );
+    this.triggerAttackBullRush();
+  }
+
+  private shatterSparringIceMask() {
+    if (!this.sparringIceMask.visible) return;
+    this.ensureSharedDiamondChunkMaterials();
+    this.sparringTitan.root.updateMatrixWorld(true);
+    this.sparringTitan.headSocket.getWorldPosition(_v1);
+    this.sparringIceMask.visible = false;
+    this.audio.playCrystalShatter(1.3);
+    this.spawnShockwave(_v1, _worldUp, 2.5, 28.0, 0.58, '#bae6fd');
+    for (let i = 0; i < 18; i++) {
+      this._arcStart.set(Math.random() - 0.5, 0.4 + Math.random() * 0.5, Math.random() - 0.5).normalize();
+      this.spawnDiamondShatterChunk(_v1, this._arcStart, 1.25);
+    }
+    for (let i = 0; i < 16; i++) {
+      this.spawnSprite(this.blueSparkSprites, _v1, _worldUp, 20, 8 + Math.random() * 12, 0.85, 0.2, 0.55, 1.0);
+    }
+  }
+
+  private triggerFemaleHighKick() {
+    if (this.role !== 'shifter' || this.titanType !== 'female' || this.titanPhase !== 'titan' || this.dead) return;
+    if (this.crystalFreezeSeqActive || this.titanBlocking || this.titanTripTimer > 0) return;
+    if (!this.grounded || this.titanAttackAction !== 'none') return;
+    const pen = this.getTitanMovePenalty();
+    if (pen.crawling || pen.missingLeg) {
+      this.setHardeningMsg('لا يمكن تنفيذ ركلة C عند فقدان جزء سفلي من الرجل أو الرجل كاملة!');
+      return;
+    }
+    this.titanAttackAction = 'highKick';
+    this.titanAttackTimer = 0;
+    // Slow high-risk wind-up trade-off for a One-Shot head-exploding roundhouse kick!
+    this.titanAttackDur = 2.05;
+    this.titanAttackFxFired = false;
+    this.titanKickPrevFootValid = false;
+    this.titanKickTrail.clear();
+    this.vel.x *= 0.2;
+    this.vel.z *= 0.2;
+    this.audio.playTitanSteamBurst();
+    this.pushHud();
+  }
+
+  private triggerAttackBullRush() {
+    if (this.role !== 'shifter' || this.titanType !== 'attack' || this.titanPhase !== 'titan' || this.dead) return;
+    if (this.crystalFreezeSeqActive || this.titanBlocking || this.titanTripTimer > 0) return;
+    if (!this.grounded || this.titanAttackAction !== 'none') return;
+    const pen = this.getTitanMovePenalty();
+    if (pen.crawling || pen.missingLeg) {
+      this.setHardeningMsg('لا يمكن تنفيذ الاندفاع C عند فقدان رجل سفلية!');
+      return;
+    }
+    this.titanAttackAction = 'bullRush';
+    this.titanAttackTimer = 0;
+    this.titanAttackDur = 3.0;
+    this.titanBullRushTimer = 3.0;
+    this.titanBullRushDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    this.titanAttackFxFired = false;
+    this.titanTackleVictimType = 'none';
+    this.titanTackleMindlessId = null;
+    this.titanTacklePunch1Fired = false;
+    this.titanTacklePunch2Fired = false;
+    this.titanTackleSlamFired = false;
+    this.playActiveTitanRoar(0.85);
+    this.camShake = Math.max(this.camShake, 0.45);
+    this.pushHud();
+  }
+
+  private breakArmoredLegArmor() {
+    if (this.role !== 'shifter' || this.titanType !== 'armored' || this.titanPhase !== 'titan' || this.dead) return;
+    if (this.armoredLegArmorBroken) {
+      this.setHardeningMsg(`درع الساق مكسور بالفعل — يتشكل (${Math.round(this.armoredLegArmorRegen * 100)}%)`);
+      return;
+    }
+    this.armoredLegArmorBroken = true;
+    this.armoredLegArmorRegen = 0;
+    this.audio.playArmorShatter(1.45);
+    this.camShake = Math.max(this.camShake, 0.85);
+    this.titan.root.updateMatrixWorld(true);
+    for (const sock of [this.titan.leftFootSocket, this.titan.rightFootSocket]) {
+      sock.getWorldPosition(_v1);
+      _v1.y += 6.5;
+      this.spawnArmorShardBurst(_v1, 16, 18.0);
+      this.spawnShockwave(_v1, _worldUp, 2.5, 22.0, 0.52, '#e8dcc0');
+    }
+    this.setHardeningMsg('تم كسر درع الساقين السفلي! أصبح الركض (Shift) واندفاع الاختراق (Z) متاحَين مؤقتاً.');
+    this.pushHud();
+  }
+
+  private triggerArmoredCharge() {
+    if (this.role !== 'shifter' || this.titanType !== 'armored' || this.titanPhase !== 'titan' || this.dead) return;
+    if (this.titanBlocking || this.titanTripTimer > 0) return;
+    if (!this.grounded || this.titanAttackAction !== 'none') return;
+    if (!this.armoredLegArmorBroken) {
+      this.audio.playArmorLockedClick();
+      this.setHardeningMsg('اضغط T أولاً لكسر درع الساقين السفلي وتفعيل اندفاع الاختراق (Z) والركض!');
+      this.pushHud();
+      return;
+    }
+    const pen = this.getTitanMovePenalty();
+    if (pen.crawling || pen.missingLeg) {
+      this.setHardeningMsg('لا يمكن تنفيذ اندفاع Z عند فقدان رجل سفلية!');
+      return;
+    }
+    this.titanAttackAction = 'armoredCharge';
+    this.titanAttackTimer = 0;
+    this.titanAttackDur = 2.65;
+    this.armoredChargeTimer = 2.65;
+    this.armoredChargeDir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    this.titanAttackFxFired = false;
+    this.audio.playArmoredChargeStart();
+    _v2.set(this.pos.x, 0.25, this.pos.z);
+    this.spawnShockwave(_v2, _worldUp, 4.0, 44.0, 0.65, '#e7d7be');
+    this.spawnKickRockBurst(_v2, _v3.set(-this.armoredChargeDir.x, 0.35, -this.armoredChargeDir.z).normalize());
+    for (let s = 0; s < 14; s++) {
+      this.spawnSprite(this.dustSprites, _v2, _worldUp, 24, 12 + Math.random() * 10, 4.2, 16.0, 1.2, 0.72);
+    }
+    this.camShake = Math.max(this.camShake, 0.92);
+    this.pushHud();
+  }
+
+  private triggerArmoredSlam() {
+    if (this.role !== 'shifter' || this.titanType !== 'armored' || this.titanPhase !== 'titan' || this.dead) return;
+    if (this.titanBlocking || this.titanTripTimer > 0) return;
+    if (!this.grounded || this.titanAttackAction !== 'none') return;
+    const pen = this.getTitanMovePenalty();
+    const caps = this.getTitanCombatCaps();
+    if (!pen.crawling && !pen.missingLeg) {
+      this.titanAttackAction = 'armoredSlam';
+      this.titanAttackDur = 1.45;
+    } else if (caps.canRightArmPunch) {
+      this.titanAttackAction = 'armoredArmSlamR';
+      this.titanAttackDur = 1.35;
+    } else if (caps.canLeftArmPunch) {
+      this.titanAttackAction = 'armoredArmSlamL';
+      this.titanAttackDur = 1.35;
+    } else {
+      this.setHardeningMsg('لا يمكن تنفيذ خبطة C: فقدت الساق وكلتا الذراعين!');
+      return;
+    }
+    this.titanAttackTimer = 0;
+    this.titanAttackFxFired = false;
+    this.vel.x *= 0.15;
+    this.vel.z *= 0.15;
+    this.audio.playTitanSteamBurst();
+    this.pushHud();
+  }
+
+  private emitArmoredMouthCornerSmoke(dt: number) {
+    this.armoredMouthSmokeTimer -= dt;
+    if (this.armoredMouthSmokeTimer > 0) return;
+    this.armoredMouthSmokeTimer = 0.04;
+    this.titan.root.updateMatrixWorld(true);
+    this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
+    const sideX = Math.cos(this.playerYaw);
+    const sideZ = -Math.sin(this.playerYaw);
+    for (const s of [-1, 1] as const) {
+      _v2.set(
+        this._titanMouthPos.x + sideX * s * 2.8,
+        this._titanMouthPos.y - 0.1,
+        this._titanMouthPos.z + sideZ * s * 2.8
+      );
+      _v3.set(sideX * s * 0.96, 0.14, sideZ * s * 0.96).normalize();
+      this.spawnSprite(this.titanSteamSprites, _v2, _v3, 18 + Math.random() * 10, 12 + Math.random() * 6, 2.8, 13.5, 1.45, 0.8);
+    }
+  }
+
+  private updateSparringTitan(dt: number) {
+    const activeRig = this.sparringMode === 'armored' ? this.sparringArmoredTitan : this.sparringTitan;
+    if (!this.sparringActive || !activeRig.root.visible) {
+      return;
+    }
+    this.sparringTimer += dt;
+    let action: TitanAttackAction = 'none';
+    let atkProg = 0;
+    let blocking = this.sparringMode === 'blocking' && this.sparringState === 'idle';
+    let kneel = 0;
+    let faceDamaged = this.sparringFaceDamaged;
+
+    if (this.sparringState === 'dead') {
+      kneel = THREE.MathUtils.clamp(this.sparringTimer / 0.65, 0, 1);
+      this.sparringDecomp = THREE.MathUtils.clamp((this.sparringTimer - 1.2) / 14.0, 0, 1);
+      if (this.sparringTimer > 12.0) {
+        this.sparringActive = false;
+        this.sparringTitan.root.visible = false;
+        this.sparringArmoredTitan.root.visible = false;
+        return;
+      }
+    } else if (this.sparringState === 'catchingLeg') {
+      blocking = false;
+      action = 'throwR';
+      atkProg = THREE.MathUtils.clamp(this.sparringTimer / 1.9, 0, 1);
+      this.sparringYaw += dt * 11.5;
+      if (this.sparringTimer >= 2.15) {
+        this.sparringState = 'idle';
+        this.sparringTimer = 0;
+      }
+    } else if (this.sparringState === 'pinned') {
+      blocking = false;
+      action = 'pinnedDown';
+      // Synced 1:1 with Attack Titan tackleMount duration (3.1s) so hit snaps match fists!
+      atkProg = THREE.MathUtils.clamp(this.sparringTimer / 3.1, 0, 1);
+    } else if (this.sparringState === 'shoving') {
+      blocking = false;
+      action = 'shoveOff';
+      atkProg = THREE.MathUtils.clamp(this.sparringTimer / 1.15, 0, 1);
+      if (this.sparringTimer >= 1.25) {
+        this.sparringState = this.sparringFaceDamaged ? 'iceBroken' : 'idle';
+        this.sparringTimer = 0;
+      }
+    } else if (this.sparringState === 'iceBroken') {
+      blocking = false;
+      kneel = this.sparringTimer < 1.2 ? 0.35 : 0;
+      if (this.sparringTimer > 4.0) {
+        this.sparringState = 'idle';
+        this.sparringTimer = 0;
+      }
+    }
+
+    activeRig.root.position.copy(this.sparringPos);
+    activeRig.root.rotation.y = this.sparringYaw;
+    activeRig.updatePose({
+      dt,
+      time: this.elapsed,
+      speed: 0,
+      grounded: true,
+      verticalVel: 0,
+      formationProgress: 1,
+      roarAmount: 0,
+      kneelAmount: kneel,
+      napeCutAmount: 0,
+      decomposeProgress: this.sparringDecomp,
+      boneDecayProgress: 0,
+      combatMode: 'combat',
+      blocking,
+      attackAction: action,
+      attackProgress: atkProg,
+      faceDamaged,
+      titanPartStates: this.sparringPartStates,
+      hardened: this.sparringMode === 'blocking' && this.sparringState === 'idle',
+      hardeningProgress: this.sparringMode === 'blocking' && this.sparringState === 'idle' ? 1 : 0,
+      armoredShellBroken: this.sparringArmorBroken,
+    });
+  }
+
   public debugTriggerGrabbedSpear() {
     if (this.role !== 'human') {
       this.role = 'human';
@@ -1982,10 +2668,45 @@ export class OdmEngine {
     this.weaponMode = 'spears';
     if (this.leftSpears <= 0) this.leftSpears = 4;
     if (this.rightSpears <= 0) this.rightSpears = 4;
-    this.debugTriggerGrabbed(false, true);
+    this.debugTriggerGrabbed(false, true, false);
   }
 
-  public debugTriggerGrabbed(withBlade: boolean, keepSpears = false) {
+  public debugTriggerArmoredGrabSpear() {
+    if (this.role !== 'human') {
+      this.role = 'human';
+      this.world.towersGroup.visible = true;
+      this.world.humanStationsGroup.visible = true;
+      this.world.rulerGroup.visible = false;
+      this.world.titanArenaGroup.visible = false;
+      this.resetPlayer();
+    }
+    if (this.dead) this.resetPlayer();
+    this.weaponMode = 'spears';
+    if (this.leftSpears <= 0) this.leftSpears = 4;
+    if (this.rightSpears <= 0) this.rightSpears = 4;
+    this.debugTriggerGrabbed(false, true, true);
+    this.setHardeningMsg('أمسكك المدرّع! أطلق رمح الرعد لتفجير درع وجهه وإبعاده ثم عُد بالسيف لإعمائه!');
+  }
+
+  public debugSpawnArmoredDummy() {
+    if (this.role !== 'human') {
+      this.role = 'human';
+      this.world.towersGroup.visible = true;
+      this.world.humanStationsGroup.visible = true;
+      this.world.rulerGroup.visible = false;
+      this.world.titanArenaGroup.visible = false;
+      this.resetPlayer();
+    }
+    if (this.dead) this.resetPlayer();
+    this.spawnSparringTitan('armored', 26.0);
+    this.setHardeningMsg('العملاق المدرّع: السيوف لا تخترق الدرع! فجّره برمح الرعد أولاً ثم هاجم بالسيف أو برمح آخر!');
+  }
+
+  private activeGrabberRig(): TitanRig {
+    return this.grabberIsArmored ? this.grabberArmoredTitan : this.grabberTitan;
+  }
+
+  public debugTriggerGrabbed(withBlade: boolean, keepSpears = false, armoredGrabber = false) {
     if (this.role !== 'human') {
       this.role = 'human';
       this.world.towersGroup.visible = true;
@@ -2028,12 +2749,17 @@ export class OdmEngine {
     this.grabberArmSnapped = false;
     this.grabberDecompActive = false;
     this.grabberDecompAge = 0;
+    this.grabberIsArmored = armoredGrabber;
+    this.grabberFaceArmorBroken = false;
+    this.grabberNapeArmorBroken = false;
     this.grabberFaceDamaged = false;
     this.grabberFaceRecoveryTimer = 0;
     this.grabberFaceBloodTimer = 0;
-    this.grabberTitan.root.visible = true;
-    this.grabberTitan.root.position.copy(this.grabberTitanPos);
-    this.grabberTitan.root.rotation.y = this.grabberTitanYaw;
+    this.grabberTitan.root.visible = !armoredGrabber;
+    this.grabberArmoredTitan.root.visible = armoredGrabber;
+    const gRig = this.activeGrabberRig();
+    gRig.root.position.copy(this.grabberTitanPos);
+    gRig.root.rotation.y = this.grabberTitanYaw;
 
     this.playerGrabbed = true;
     this.playerGrabHasBlade = this.hasUsableEscapeBlade();
@@ -2079,22 +2805,33 @@ export class OdmEngine {
       this.pushHud();
       return;
     }
-    // Blast the grabber Titan's face — it stays ALIVE and standing, jaw blown off, bleeding & blinded for 10s!
-    this.grabberFaceDamaged = true;
-    this.grabberFaceRecoveryTimer = this.TITAN_EYE_HEAL_DURATION;
-    this.grabberFaceBloodTimer = 0;
+    // Blast the grabber Titan's face — if Armored with intact face shield, shatter the face armor & push player back!
+    const gRig = this.activeGrabberRig();
+    gRig.root.updateMatrixWorld(true);
+    gRig.mouthSocket.getWorldPosition(_v1);
+    if (this.grabberIsArmored && !this.grabberFaceArmorBroken) {
+      this.grabberFaceArmorBroken = true;
+      this.audio.playArmorShatter(1.4);
+      this.spawnArmorShardBurst(_v1, 24, 20.0);
+      this.spawnFaceBlastFx(_v1);
+      this.grabberFaceDamaged = false;
+      this.grabberFaceRecoveryTimer = 0;
+      this.setHardeningMsg('انفجر درع وجه المدرّع! عُد الآن بالسيف لضرب وجهه وإعمائه!');
+    } else {
+      this.grabberFaceDamaged = true;
+      this.grabberFaceRecoveryTimer = this.TITAN_EYE_HEAL_DURATION;
+      this.grabberFaceBloodTimer = 0;
+      this.spawnFaceBlastFx(_v1);
+    }
     this.grabberDecompActive = false;
     this.grabberHandSevered = false;
     this.grabberArmSnapped = false;
-    this.grabberTitan.root.updateMatrixWorld(true);
-    this.grabberTitan.mouthSocket.getWorldPosition(_v1);
-    this.spawnFaceBlastFx(_v1);
 
-    // Launch Human player safely backward and upward away from the blinded Titan!
+    // Launch Human player safely backward and upward away from the Titan!
     this.vel.set(
-      Math.sin(this.grabberTitanYaw) * 26,
+      Math.sin(this.grabberTitanYaw) * 28,
       28.0,
-      Math.cos(this.grabberTitanYaw) * 26
+      Math.cos(this.grabberTitanYaw) * 28
     );
     this.grounded = false;
     this.pushHud();
@@ -2224,7 +2961,6 @@ export class OdmEngine {
   }
 
   private toggleTitanHardening() {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.crystalFreezeSeqActive) return;
     if (this.titanCombatMode !== 'combat') {
@@ -2240,10 +2976,18 @@ export class OdmEngine {
       this.titanHardened = true;
       this.titanHardeningTimer = this.TITAN_HARDENING_DURATION;
       this.titanHardeningSparkTimer = 0;
-      this.audio.playElectricCrackle(1.0);
+      this.audio.playIceForm(1.0);
       this.titan.root.updateMatrixWorld(true);
-      // Spawn initial converging blue lightning arcs gathering onto both hands & nape
-      const targets = [this.titan.leftHandSocket, this.titan.rightHandSocket];
+      // Spawn initial converging blue lightning arcs gathering onto hands (and feet for Female Titan!)
+      const targets =
+        this.titanType === 'female'
+          ? [
+              this.titan.leftHandSocket,
+              this.titan.rightHandSocket,
+              this.titan.leftFootSocket,
+              this.titan.rightFootSocket,
+            ]
+          : [this.titan.leftHandSocket, this.titan.rightHandSocket];
       for (const sock of targets) {
         sock.getWorldPosition(_v1);
         for (let k = 0; k < 4; k++) {
@@ -2443,8 +3187,9 @@ export class OdmEngine {
   }
 
   private triggerTitanFallCrystal() {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
+    // Armored Titan's body IS the armor — NEVER encase in a skyfall crystal!
+    if (this.titanType === 'armored') return;
     if (this.crystalFreezeSeqActive || this.titanFallCrystalState !== 'none') return;
     if (this.grounded) return;
     this.ensureSharedDiamondChunkMaterials();
@@ -2476,7 +3221,7 @@ export class OdmEngine {
     for (let k = 0; k < 12; k++) {
       this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 12, 8 + Math.random() * 8, 3.4, 12.0, 1.6, 0.62);
     }
-    this.audio.playElectricCrackle(0.95);
+    this.audio.playIceForm(1.05);
     this.camShake = Math.max(this.camShake, 0.45);
     this.pushHud();
   }
@@ -2954,11 +3699,14 @@ export class OdmEngine {
   }
 
   private triggerTitanCrystalFreeze() {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.crystalFreezeSeqActive) return;
     // In midair/sky, Z is strictly protective skyfall ice/crystal shield (NO walls or ground freeze!)
     if (!this.grounded && (this.titanFreeFalling || (this.pos.y > 10 && this.vel.y < -10))) {
+      if (this.titanType === 'armored') {
+        this.setHardeningMsg('المدرّع لا يصنع كريستالة — جسده هو الدرع!');
+        return;
+      }
       this.triggerTitanFallCrystal();
       return;
     }
@@ -2970,6 +3718,7 @@ export class OdmEngine {
     this.crystalFreezeSeqActive = true;
     this.crystalFreezeSeqTimer = 0;
     this.crystalFreezeSparkTimer = 0;
+    this.crystalStatueTitanType = this.titanType;
     this.vel.set(0, 0, 0);
     // Freeze exact pose snapshot (works even if fallen, injured, crawling, or regenerating — halts regeneration!)
     this.crystalStatuePos.copy(this.pos);
@@ -2982,7 +3731,7 @@ export class OdmEngine {
     this.crystalStatueFaceDamaged = this.titanFaceDamaged;
     this.crystalStatueExploded = this.titanCarcassExploded;
     this.crystalStatueKneel = 1;
-    this.audio.playElectricCrackle(1.15);
+    this.audio.playIceForm(1.2);
     this.pushHud();
   }
 
@@ -2995,9 +3744,11 @@ export class OdmEngine {
     this.crystalStatueExpandAge = 0;
     this.crystalShatterFxTimer = 0;
     this.crystalShatterChunkTimer = 0;
-    this.frozenTitan.root.visible = true;
-    this.frozenTitan.root.position.copy(this.crystalStatuePos);
-    this.frozenTitan.root.rotation.y = this.crystalStatueYaw;
+    const activeFrozen = this.crystalStatueTitanType === 'female' ? this.frozenFemaleTitan : this.frozenTitan;
+    this.frozenTitan.root.visible = this.crystalStatueTitanType !== 'female';
+    this.frozenFemaleTitan.root.visible = this.crystalStatueTitanType === 'female';
+    activeFrozen.root.position.copy(this.crystalStatuePos);
+    activeFrozen.root.rotation.y = this.crystalStatueYaw;
     this.buildCrystalEnvironment(this.crystalStatuePos);
     this.titan.root.visible = false;
     this.carcassActive = false;
@@ -3019,25 +3770,29 @@ export class OdmEngine {
     this.scout.root.position.copy(this.pos);
     this.scoutPilotMode = 'none';
     this.shifterMarksOpacity = 1.0;
-    this.audio.playElectricCrackle(1.1);
+    this.audio.playIceForm(1.0);
     this.camShake = Math.max(this.camShake, 0.72);
     this.spawnShockwave(this.crystalStatuePos, _worldUp, 5.0, 44.0, 0.65, '#bae6fd');
     this.pushHud();
   }
 
   private triggerTitanRoarAbility() {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.crystalFreezeSeqActive || this.titanRoarCooldown > 0) return;
     this.titanRoarCooldown = this.TITAN_ROAR_COOLDOWN;
+    this.titanRoarIntense = this.titanType === 'female' && this.femaleJawTear > 0.25;
+    if (this.titanRoarIntense) {
+      // Keep cheeks ripped wide open throughout the enhanced piercing scream!
+      this.femaleJawTear = Math.max(this.femaleJawTear, 0.96);
+    }
     this.titanRoarAbilityTimer = this.TITAN_ROAR_DURATION;
-    this.titanRoarWavePulse = 0.08;
-    this.titanRoarDistort = 1.0;
-    this.audio.playTitanRoar(this.TITAN_ROAR_DURATION);
-    this.camShake = Math.max(this.camShake, 1.45);
+    this.titanRoarWavePulse = this.titanRoarIntense ? 0.05 : 0.08;
+    this.titanRoarDistort = this.titanRoarIntense ? 1.35 : 1.0;
+    this.playActiveTitanRoar(this.TITAN_ROAR_DURATION, this.titanRoarIntense);
+    this.camShake = Math.max(this.camShake, this.titanRoarIntense ? 2.15 : 1.45);
 
     // Roar immediately heals Titan HP and accelerates active limb regeneration!
-    this.titanHp = Math.min(this.getTitanMaxHp(), this.titanHp + 2800);
+    this.titanHp = Math.min(this.getTitanMaxHp(), this.titanHp + (this.titanRoarIntense ? 3400 : 2800));
     const tKeys = Object.keys(this.titanParts) as TitanPartKey[];
     for (const k of tKeys) {
       if (this.titanParts[k].state === 'regenerating') {
@@ -3048,26 +3803,73 @@ export class OdmEngine {
     this.titan.root.updateMatrixWorld(true);
     this.titan.mouthSocket.getWorldPosition(_v1);
     this._arcStart.set(-Math.sin(this.playerYaw), 0.14, -Math.cos(this.playerYaw)).normalize();
-    this.spawnShockwave(_v1, this._arcStart, 3.2, 68.0, 0.96, '#fef08a', true);
-    for (let i = 0; i < 20; i++) {
-      this.spawnSprite(this.titanSteamSprites, _v1, this._arcStart, 14.0, 22 + Math.random() * 14, 3.2, 18.0, 2.5, 0.62);
+    this.spawnShockwave(
+      _v1,
+      this._arcStart,
+      this.titanRoarIntense ? 4.2 : 3.2,
+      this.titanRoarIntense ? 96.0 : 68.0,
+      this.titanRoarIntense ? 1.08 : 0.96,
+      this.titanRoarIntense ? '#fecdd3' : '#fef08a',
+      true
+    );
+    const roarSteamCnt = this.titanRoarIntense ? 28 : 20;
+    for (let i = 0; i < roarSteamCnt; i++) {
+      this.spawnSprite(
+        this.titanSteamSprites,
+        _v1,
+        this._arcStart,
+        this.titanRoarIntense ? 19.0 : 14.0,
+        (this.titanRoarIntense ? 30 : 22) + Math.random() * 14,
+        3.2,
+        18.0,
+        2.5,
+        0.66
+      );
     }
 
+    // Female Titan Scream emits bio-electric lightning arcs around her jaw/throat/chest!
+    if (this.titanType === 'female') {
+      const arcCount = this.titanRoarIntense ? 9 : 6;
+      for (let k = 0; k < arcCount; k++) {
+        this._arcEnd.set(
+          _v1.x + (Math.random() - 0.5) * 4.5,
+          _v1.y + (Math.random() - 0.5) * 4.0,
+          _v1.z + (Math.random() - 0.5) * 4.5
+        );
+        this._arcStart.set(
+          _v1.x + (Math.random() - 0.5) * 14.0,
+          _v1.y + (Math.random() - 0.5) * 11.0,
+          _v1.z + (Math.random() - 0.5) * 14.0
+        );
+        this.lightning.spawnArc(this._arcStart, this._arcEnd, {
+          width: this.titanRoarIntense ? 0.2 : 0.14,
+          jitter: 0.72,
+          segments: 8,
+          branches: 2,
+          life: 0.26,
+          colorGlow: this.titanRoarIntense ? '#fda4af' : '#bae6fd',
+        });
+        this.spawnSprite(this.blueSparkSprites, this._arcEnd, _worldUp, 14, 10 + Math.random() * 12, 0.72, 0.1, 0.34, 0.98);
+      }
+    }
+
+    const roarRange = this.titanRoarIntense ? 128.0 : 95.0;
+    const femaleLureRange = this.titanType === 'female' ? (this.titanRoarIntense ? 850.0 : 650.0) : 0;
     // Sonic roar stun/damage affects HUMAN targets and Mindless Titans (NEVER normal/shifter Titans!)
     if (this.targetState === 'idle') {
       const dist = Math.hypot(this.targetPos.x - _v1.x, this.targetPos.z - _v1.z);
-      if (dist <= 95.0) {
-        this.targetStunTimer = 3.6;
+      if (dist <= roarRange) {
+        this.targetStunTimer = this.titanRoarIntense ? 4.8 : 3.6;
         this.targetVel.set(0, 0, 0);
         this.spawnBloodDrop(this.targetPos, 3.0, 2.0);
-        this.spawnTitanDebrisBurst(this.targetPos, 8, 0.55);
+        this.spawnTitanDebrisBurst(this.targetPos, this.titanRoarIntense ? 12 : 8, 0.55);
       }
     }
     for (let i = 0; i < this.mindlessTitans.length; i++) {
       const mt = this.mindlessTitans[i];
       if (mt.aiState === 'dying' || mt.aiState === 'dead') continue;
       const d = Math.hypot(mt.pos.x - _v1.x, mt.pos.z - _v1.z);
-      if (d <= 98.0) {
+      if (d <= roarRange + 3.0) {
         if (mt.aiState === 'grabbing' && this.mindlessGrabberId === mt.id) {
           this.playerGrabbed = false;
           this.playerGrabIsMindless = false;
@@ -3076,10 +3878,44 @@ export class OdmEngine {
         mt.aiState = 'stunned';
         mt.stunTimer = 4.6;
         mt.alerted = true;
+        if (this.titanType === 'female') {
+          mt.screamLureTimer = 28.0;
+          if (!mt.screamLurePos) mt.screamLurePos = new THREE.Vector3(_v1.x, 0, _v1.z);
+          else mt.screamLurePos.set(_v1.x, 0, _v1.z);
+        }
         this.spawnSprite(this.titanSteamSprites, mt.pos, _worldUp, 6, 8, 2.4, 10, 1.8, 0.6);
+      } else if (this.titanType === 'female' && d <= femaleLureRange) {
+        // Female Titan Scream attracts even unalerted mindless titans from VERY far away, ignoring walls!
+        mt.alerted = true;
+        mt.screamLureTimer = 28.0;
+        if (!mt.screamLurePos) mt.screamLurePos = new THREE.Vector3(_v1.x, 0, _v1.z);
+        else mt.screamLurePos.set(_v1.x, 0, _v1.z);
       }
     }
     this.pushHud();
+  }
+
+  /** Fast 2D segment-vs-AABB line-of-sight check so Mindless Titans cannot see through walls/buildings! */
+  private hasMindlessLOS(
+    ax: number,
+    az: number,
+    eyeY: number,
+    bx: number,
+    bz: number,
+    targetY: number
+  ): boolean {
+    return hasSegmentLineOfSight2D(
+      this.world.colliders,
+      ax,
+      az,
+      eyeY,
+      bx,
+      bz,
+      targetY,
+      this.crystalStatueActive,
+      this.CRYSTAL_COLLIDER_ID,
+      this.CRYSTAL_BRIDGE_COLLIDER_ID
+    );
   }
 
   // ── Mindless & Abnormal Titan Testing Arena Public API & Helpers ──
@@ -3346,7 +4182,10 @@ export class OdmEngine {
         const isCrystal =
           col.id === this.CRYSTAL_COLLIDER_ID || col.id.startsWith(this.CRYSTAL_BRIDGE_COLLIDER_ID);
         const isArenaTower = col.id.startsWith('mindless-tower-');
-        const isTitanObs = col.id === 'height-ruler-wall-60m' || col.id.startsWith('titan-pillar-');
+        const isTitanObs =
+          col.id === 'height-ruler-wall-60m' ||
+          col.id.startsWith('titan-pillar-') ||
+          col.id === this.ARMORED_WALL_COLLIDER_ID;
         if (isCrystal || isArenaTower || isTitanObs) {
           filtered.push({ col, isCrystal });
         }
@@ -3425,8 +4264,8 @@ export class OdmEngine {
         const fallT = THREE.MathUtils.clamp(mt.deadAge / (isQuadUnit ? 0.62 : 0.85), 0, 1);
         const easedFall = fallT * fallT;
         mt.hipRotXCur = isQuadUnit
-          ? THREE.MathUtils.lerp(-1.42, -1.56, easedFall)
-          : -easedFall * (Math.PI * 0.48);
+          ? THREE.MathUtils.lerp(-1.42, mt.fallOnBack ? 1.56 : -1.56, easedFall)
+          : (mt.fallOnBack ? 1 : -1) * easedFall * (Math.PI * 0.48);
         mt.hipYCur = THREE.MathUtils.lerp(
           isQuadUnit ? 2.0 : mt.isCrawling ? 2.4 : 7.2,
           isQuadUnit ? 1.05 : 1.35,
@@ -3557,12 +4396,32 @@ export class OdmEngine {
           }
         }
 
-        // ── Perception & Player Tracking (must be within logical detectRange unless already alerted!) ──
+        // ── Perception & Player Tracking (wall Line-of-Sight check unless lured by Female Scream!) ──
+        if (mt.screamLureTimer && mt.screamLureTimer > 0) {
+          mt.screamLureTimer = Math.max(0, mt.screamLureTimer - dt);
+        }
+        const mtEyeY = mt.pos.y + (mt.isCrawling ? 2.4 : 11.5) * mt.scale * 0.72;
+        const playerEyeY = this.pos.y + (this.isInTitanForm() ? 18 : 1.5);
         const dx = this.pos.x - mt.pos.x;
-        const dy = (this.pos.y + (this.isInTitanForm() ? 18 : 1.5)) - (mt.pos.y + (mt.isCrawling ? 2.4 : 11.5) * mt.scale * 0.72);
+        const dy = playerEyeY - mtEyeY;
         const dz = this.pos.z - mt.pos.z;
         const horizDist = Math.max(0.01, Math.hypot(dx, dz));
-        if (targetPlayer && mt.blindTimer <= 0 && horizDist <= mt.detectRange) mt.alerted = true;
+        const canSeePlayer =
+          targetPlayer &&
+          mt.blindTimer <= 0 &&
+          horizDist <= mt.detectRange &&
+          this.hasMindlessLOS(mt.pos.x, mt.pos.z, mtEyeY, this.pos.x, this.pos.z, playerEyeY);
+        if (canSeePlayer) {
+          mt.alerted = true;
+        } else if (
+          mt.alerted &&
+          (!mt.screamLureTimer || mt.screamLureTimer <= 0) &&
+          horizDist > 16.0 &&
+          !this.hasMindlessLOS(mt.pos.x, mt.pos.z, mtEyeY, this.pos.x, this.pos.z, playerEyeY)
+        ) {
+          // Hidden behind a wall without scream lure: titan loses visual lock!
+          mt.alerted = false;
+        }
 
         // ── Direct Mouth / Face Entry: flying or walking straight into any Titan's face pulls you into its mouth! ──
         if (
@@ -3916,7 +4775,7 @@ export class OdmEngine {
                 this.titanFallCrystalState === 'none'
               ) {
                 this.mindlessDamageLockTimer = 0.75;
-                const dmg = (this.titanBlocking ? 5 : this.titanHardened ? 8 : 14) * 100;
+                const dmg = this.titanBlocking ? 120 : this.titanHardened ? 200 : 350;
                 this.titanHp = Math.max(0, this.titanHp - dmg);
                 this.spawnBloodDrop(_v1, 8.5, 3.4);
                 this.audio.playTitanFootstep(1.2);
@@ -4014,7 +4873,7 @@ export class OdmEngine {
                   this.titanFallCrystalState === 'none'
                 ) {
                   this.mindlessDamageLockTimer = 0.7;
-                  const dmg = (this.titanBlocking ? 4 : this.titanHardened ? 6 : 11) * 100;
+                  const dmg = this.titanBlocking ? 100 : this.titanHardened ? 150 : 280;
                   this.titanHp = Math.max(0, this.titanHp - dmg);
                   this.camShake = Math.max(this.camShake, 0.58);
                   this.pushHud();
@@ -4105,9 +4964,9 @@ export class OdmEngine {
               const hitReach = 22.0 + mt.scale * 4.5;
               if (horizDist <= hitReach && this.pos.y <= mt.heightMeters * 1.25 && this.mindlessDamageLockTimer <= 0) {
                 this.mindlessDamageLockTimer = 0.55;
-                const rawDmg = 10 + Math.min(8, mt.scale * 2.2);
+                const rawDmg = 2.0 + Math.min(2.0, mt.scale * 0.5);
                 const mult = this.titanBlocking ? 0.3 : this.titanHardened ? 0.5 : 1.0;
-                const finalDmg = Math.max(200, Math.round(rawDmg * mult) * 100);
+                const finalDmg = Math.max(60, Math.round(rawDmg * mult * 100));
                 this.titanHp = Math.max(0, this.titanHp - finalDmg);
 
                 if (this.titanHardened || this.titanBlocking) {
@@ -4218,7 +5077,7 @@ export class OdmEngine {
                   this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 4.5, 6.0, 1.8, 7.5, 1.5, 0.58);
                   this.audio.playFleshBite();
                   this.camShake = Math.max(this.camShake, 0.38);
-                  this.titanHp = Math.max(0, this.titanHp - 600);
+                  this.titanHp = Math.max(0, this.titanHp - 180);
                   this.pushHud();
                 }
               }
@@ -4245,9 +5104,12 @@ export class OdmEngine {
         } else {
           // Idle or Chasing — DELIBERATELY slow heavy turning!
           mt.jawOpenCur = THREE.MathUtils.damp(mt.jawOpenCur, mt.expression === 'smiling' || mt.expression === 'happy' ? 0.14 : 0.04, 5, dt);
-          if (mt.alerted && targetPlayer) {
+          if (mt.alerted && (targetPlayer || (mt.screamLureTimer ?? 0) > 0)) {
             mt.aiState = 'chasing';
-            const desiredYaw = Math.atan2(-dx, -dz);
+            const useLureTarget = !canSeePlayer && (mt.screamLureTimer ?? 0) > 0 && mt.screamLurePos;
+            const aimDx = useLureTarget ? mt.screamLurePos!.x - mt.pos.x : dx;
+            const aimDz = useLureTarget ? mt.screamLurePos!.z - mt.pos.z : dz;
+            const desiredYaw = Math.atan2(-aimDx, -aimDz);
             let diff = desiredYaw - mt.yaw;
             while (diff > Math.PI) diff -= Math.PI * 2;
             while (diff < -Math.PI) diff += Math.PI * 2;
@@ -5027,18 +5889,38 @@ export class OdmEngine {
       return;
     }
     if (!this.grounded || this.titanFreeFalling) return;
+    // Always preserve mutilated limbs, crawling posture & Armored leg armor on direct F-hold exit!
+    const exitPen = this.getTitanMovePenalty();
+    this.carcassPartStates = this.snapshotTitanCarcassParts();
+    this.carcassCrawling = exitPen.crawling;
+    this.carcassCrawlArms = exitPen.crawlArms;
+    this.carcassRearLegArmorBroken = this.armoredLegArmorBroken;
+    this.carcassRearLegArmorRegen = this.armoredLegArmorRegen;
     if (this.targetState === 'grabbed') {
-      // Holding a captive -> stay STANDING upright with eyes closed for 40s delayed decay!
+      // Holding a captive -> stay STANDING upright (unless crawling) with eyes closed for 40s delayed decay!
       this.carcassHoldMode = true;
       this.carcassHoldSide = this.targetHeldSide;
       this.carcassArmSnapped = false;
       this.titanPhase = 'emerging';
+    } else if (this.carcassCrawling) {
+      // Already crawling on the ground -> emerge directly on the ground, NEVER stand back up!
+      this.carcassHoldMode = false;
+      this.carcassHoldSide = 'none';
+      this.carcassArmSnapped = false;
+      this.titanPhase = 'emerging';
+    } else if (this.titanType === 'armored') {
+      // Armored Titan unique exit: stays upright, lowers head, closes eyes, opens nape armor & decomposes in place!
+      this.carcassHoldMode = false;
+      this.carcassHoldSide = 'none';
+      this.carcassArmSnapped = false;
+      this.titanPhase = 'emerging';
     } else {
-      // NOT holding anyone -> bend down & sit kneeling with billowing smoke, decompose, then stretch prone when bone!
+      // Attack & Female: bend down & sit kneeling/lying flat with billowing smoke!
       this.carcassHoldMode = false;
       this.carcassHoldSide = 'none';
       this.carcassArmSnapped = false;
       this.titanPhase = 'kneeling';
+      this.collapseImpactFired = false;
     }
     this.titanPhaseTimer = 0;
     this.exitEmergeFired = false;
@@ -5048,12 +5930,11 @@ export class OdmEngine {
     this.titanAttackAction = 'none';
     this.vel.set(0, 0, 0);
     this.titanSteamTimer = 0;
-    this.audio.playTitanSteamBurst();
+    this.audio.playNapeFleshRip();
     this.pushHud();
   }
 
   private triggerTitanGrabOrRelease(side: 'left' | 'right') {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.titanCombatMode !== 'grab' || this.titanTripTimer > 0 || this.titanAttackAction !== 'none') return;
     if (!this.grounded) return;
@@ -5091,20 +5972,18 @@ export class OdmEngine {
   }
 
   private triggerTitanEat() {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.titanCombatMode !== 'grab' || this.targetState !== 'grabbed') return;
     if (this.titanAttackAction !== 'none') return;
     this.titanAttackAction = this.targetHeldSide === 'left' ? 'eatL' : 'eatR';
     this.titanAttackTimer = 0;
-    this.titanAttackDur = 1.25;
+    this.titanAttackDur = 1.65;
     this.titanAttackFxFired = false;
-    this.audio.playTitanRoar();
+    this.playActiveTitanRoar(1.3);
     this.pushHud();
   }
 
   private triggerTitanM1() {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.titanBlocking || this.titanTripTimer > 0 || this.titanAttackAction !== 'none') return;
     const caps = this.getTitanCombatCaps();
@@ -5140,7 +6019,6 @@ export class OdmEngine {
   }
 
   private triggerTitanKick(side: 'left' | 'right') {
-    if (this.titanType !== 'attack') return;
     if (this.role !== 'shifter' || this.titanPhase !== 'titan' || this.dead) return;
     if (this.titanCombatMode !== 'combat' || this.titanBlocking || this.titanTripTimer > 0) return;
     if (!this.grounded || this.titanAttackAction !== 'none') return;
@@ -5184,7 +6062,7 @@ export class OdmEngine {
         this.titanAttackAction = 'none';
         this.vel.x *= 0.35;
         this.vel.z *= 0.35;
-        this.audio.playTitanSteamBurst();
+        this.audio.playNapeFleshRip();
         this.pushHud();
       } else if (this.grounded && !this.titanFreeFalling) {
         this.titanPhase = 'napePeek';
@@ -5195,7 +6073,7 @@ export class OdmEngine {
         this.titanAttackAction = 'none';
         this.vel.set(0, 0, 0);
         this.titanSteamTimer = 0;
-        this.audio.playTitanSteamBurst();
+        this.audio.playNapeFleshRip();
         this.pushHud();
       }
     } else if (this.titanPhase === 'napePeek') {
@@ -5218,9 +6096,11 @@ export class OdmEngine {
     }
   }
 
-  private playActiveTitanRoar(dur?: number) {
+  private playActiveTitanRoar(dur?: number, intense = false) {
     if (this.titanType === 'female') {
-      this.audio.playFemaleTitanRoar(dur);
+      this.audio.playFemaleTitanRoar(dur, intense);
+    } else if (this.titanType === 'armored') {
+      this.audio.playArmoredTitanRoar(dur ?? 2.95);
     } else {
       this.audio.playTitanRoar(dur);
     }
@@ -5237,20 +6117,41 @@ export class OdmEngine {
     }
     this.attackTitan.root.visible = false;
     this.femaleTitan.root.visible = false;
-    this.titan = this.titanType === 'female' ? this.femaleTitan : this.attackTitan;
+    this.armoredTitan.root.visible = false;
+    this.titan =
+      this.titanType === 'female'
+        ? this.femaleTitan
+        : this.titanType === 'armored'
+          ? this.armoredTitan
+          : this.attackTitan;
     this.audio.silenceAll();
     this.world.towersGroup.visible = nextRole === 'human';
     this.world.humanStationsGroup.visible = nextRole === 'human';
     this.world.rulerGroup.visible = nextRole === 'shifter';
-    this.world.titanArenaGroup.visible = nextRole === 'shifter';
+    this.world.titanArenaGroup.visible = nextRole === 'shifter' && this.titanType !== 'armored';
+    this.armoredLegArmorBroken = false;
+    this.armoredLegArmorRegen = 0;
+    this.armoredChargeTimer = 0;
+    this.armoredWallGroup.visible = false;
+    this.armoredWallIntact = false;
+    this.removeBreakableArmoredWallCollider();
     this.resetPlayer();
+    if (nextRole === 'shifter' && this.titanType === 'armored') {
+      this.spawnBreakableArmoredWall(52.0);
+    }
   }
 
   private resetTitanState() {
     this.world.towersGroup.visible = this.role === 'human';
     this.world.humanStationsGroup.visible = this.role === 'human';
     this.world.rulerGroup.visible = this.role === 'shifter';
-    this.world.titanArenaGroup.visible = this.role === 'shifter';
+    this.world.titanArenaGroup.visible = this.role === 'shifter' && this.titanType !== 'armored';
+    this.armoredLegArmorBroken = false;
+    this.armoredLegArmorRegen = 0;
+    this.armoredChargeTimer = 0;
+    this.armoredWallGroup.visible = false;
+    this.armoredWallIntact = false;
+    this.removeBreakableArmoredWallCollider();
     this.titanPhase = 'human';
     this.titanPhaseTimer = 0;
     this.titanCooldown = 0;
@@ -5299,6 +6200,12 @@ export class OdmEngine {
     this.carcassHoldMode = false;
     this.carcassHoldSide = 'none';
     this.carcassArmSnapped = false;
+    this.carcassPartStates = {};
+    this.carcassCrawling = false;
+    this.carcassCrawlArms = 2;
+    this.carcassRearLegArmorBroken = false;
+    this.carcassRearLegArmorRegen = 0;
+    this.clearArchivedCarcasses();
     this.targetPos.set(0, 0, 26);
     this.targetVel.set(0, 0, 0);
     this.targetYaw = Math.PI;
@@ -5306,7 +6213,7 @@ export class OdmEngine {
     this.targetHeldSide = 'none';
     this.targetRespawnTimer = 0;
     this.targetStunTimer = 0;
-    this.targetScout.root.visible = this.role === 'shifter' && this.titanType === 'attack';
+    this.targetScout.root.visible = this.role === 'shifter';
     this.targetScout.root.position.copy(this.targetPos);
     this.playerGrabbed = false;
     this.playerGrabHasBlade = false;
@@ -5321,6 +6228,11 @@ export class OdmEngine {
     this.grabberFaceDamaged = false;
     this.grabberFaceRecoveryTimer = 0;
     this.grabberFaceBloodTimer = 0;
+    this.grabberIsArmored = false;
+    this.grabberFaceArmorBroken = false;
+    this.grabberNapeArmorBroken = false;
+    this.grabberTitan.root.visible = false;
+    this.grabberArmoredTitan.root.visible = false;
     this.titanHardened = false;
     this.titanHardeningTimer = 0;
     this.titanHardeningAnim = 0;
@@ -5329,6 +6241,10 @@ export class OdmEngine {
     this.titanRoarCooldown = 0;
     this.titanRoarAbilityTimer = 0;
     this.titanRoarDistort = 0;
+    this.titanRoarIntense = false;
+    this.femaleJawTear = 0;
+    this.femaleJawTearSteamTimer = 0;
+    this.femaleJawTearBloodFired = false;
     this.crystalFreezeSeqActive = false;
     this.crystalFreezeSeqTimer = 0;
     this.crystalStatueActive = false;
@@ -5341,6 +6257,13 @@ export class OdmEngine {
     this.titanFallCrystalFullFired = false;
     this.titanFallCrystalGroup.visible = false;
     this.frozenTitan.root.visible = false;
+    this.frozenFemaleTitan.root.visible = false;
+    this.sparringActive = false;
+    this.sparringTitan.root.visible = false;
+    this.sparringIceMask.visible = false;
+    this.titanBullRushTimer = 0;
+    this.titanTackleVictimType = 'none';
+    this.titanTackleMindlessId = null;
     this.clearCrystalEnvironment();
     this.titanFaceDamaged = false;
     this.titanEyeHealTimer = 0;
@@ -5375,22 +6298,270 @@ export class OdmEngine {
     this.footprintCursor = (this.footprintCursor + 1) % this.titanFootprints.length;
     fp.mesh.position.set(x, 0.042 + (this.footprintCursor % 5) * 0.002, z);
     fp.mesh.rotation.set(0, yaw, 0);
-    const s = 0.96 + Math.random() * 0.14;
-    fp.mesh.scale.set(s, 1, s);
+    // Match exact scaled Titan foot slab dimensions (Attack: 1.54x2.52*2.9, Female: 1.18x2.26*2.74)
+    const isFemale = this.titanType === 'female';
+    const jitter = 0.98 + Math.random() * 0.06;
+    const footW = (isFemale ? 3.55 : 4.75) * jitter;
+    const footL = (isFemale ? 6.65 : 7.65) * jitter;
+    fp.mesh.scale.set(footW, 1, footL);
     fp.age = 0;
     fp.life = 10.0;
-    fp.mat.opacity = 0.68;
+    fp.mat.opacity = 0.72;
     fp.mesh.visible = true;
   }
 
-  private pickTitanBodySteamPos(out: THREE.Vector3, spread: number): THREE.Vector3 {
-    this.titan.headSocket.getWorldPosition(this._titanHeadPos);
-    this.titan.napeSocket.getWorldPosition(this._titanNapePos);
-    this.titan.chestSocket.getWorldPosition(this._titanChestPos);
-    this.titan.leftHandSocket.getWorldPosition(this._titanHandLPos);
-    this.titan.rightHandSocket.getWorldPosition(this._titanHandRPos);
-    this.titan.leftFootSocket.getWorldPosition(this._titanFootLPos);
-    this.titan.rightFootSocket.getWorldPosition(this._titanFootRPos);
+  private createRigForType(type: TitanType): TitanRig {
+    if (type === 'female') return createFemaleTitanRig();
+    if (type === 'armored') return createArmoredTitanRig();
+    return createTitanRig();
+  }
+
+  private snapshotTitanCarcassParts(): Partial<Record<TitanPartKey, PartState>> {
+    const out: Partial<Record<TitanPartKey, PartState>> = {};
+    const keys = Object.keys(this.titanParts) as TitanPartKey[];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const st = this.titanParts[k].state;
+      if (st === 'severed' || st === 'regenerating') {
+        out[k] = 'severed';
+      }
+    }
+    return out;
+  }
+
+  private shouldCarcassStayCrawling(
+    states: Partial<Record<TitanPartKey, PartState>>,
+    flagged: boolean
+  ): boolean {
+    if (flagged) return true;
+    const dead = (k: TitanPartKey) => states[k] === 'severed' || states[k] === 'bandaged';
+    if (dead('lowerTorso')) return true;
+    const leftDead = dead('leftUpperLeg') || dead('leftLowerLeg');
+    const rightDead = dead('rightUpperLeg') || dead('rightLowerLeg');
+    return leftDead && rightDead;
+  }
+
+  private clearArchivedCarcasses() {
+    for (let i = 0; i < this.archivedCarcasses.length; i++) {
+      const c = this.archivedCarcasses[i];
+      this.scene.remove(c.rig.root);
+      c.rig.dispose();
+    }
+    this.archivedCarcasses = [];
+  }
+
+  private archiveCurrentCarcass() {
+    if (!this.carcassActive) return;
+    // Keep GPU memory bounded by disposing the oldest archived carcass if exceeding cap
+    while (this.archivedCarcasses.length >= this.MAX_ARCHIVED_CARCASSES) {
+      const oldest = this.archivedCarcasses.shift();
+      if (oldest) {
+        this.scene.remove(oldest.rig.root);
+        oldest.rig.dispose();
+      }
+    }
+    const oldRig = this.titan;
+    const oldType = this.titanType;
+    const holdsTarget =
+      this.carcassHoldMode && !this.carcassArmSnapped && this.targetState === 'grabbed';
+    this.archivedCarcasses.push({
+      rig: oldRig,
+      titanType: oldType,
+      pos: this.titanCarcassPos.clone(),
+      yaw: this.titanCarcassYaw,
+      age: this.carcassAge,
+      napeCut: this.carcassNapeCut,
+      holdMode: this.carcassHoldMode,
+      holdSide: this.carcassHoldSide,
+      armSnapped: this.carcassArmSnapped,
+      exploded: this.titanCarcassExploded,
+      legBuckle: this.titanLegBuckle,
+      faceDamaged: this.titanFaceDamaged,
+      holdsTarget,
+      partStates: { ...this.carcassPartStates },
+      crawling: this.carcassCrawling,
+      crawlArms: this.carcassCrawlArms,
+      rearLegArmorBroken: this.carcassRearLegArmorBroken,
+      rearLegArmorRegen: this.carcassRearLegArmorRegen,
+    });
+    // Swap in a fresh rig of the same type for the player's next transformation
+    const freshRig = this.createRigForType(oldType);
+    freshRig.root.visible = false;
+    this.scene.add(freshRig.root);
+    const savedDesign = this.customTitanDesigns[oldType];
+    if (savedDesign) attachCustomDesignToRig(freshRig, savedDesign);
+    if (oldType === 'female') this.femaleTitan = freshRig;
+    else if (oldType === 'armored') this.armoredTitan = freshRig;
+    else this.attackTitan = freshRig;
+    this.titan = freshRig;
+    this.carcassActive = false;
+    this.carcassAge = 0;
+    this.carcassHoldMode = false;
+    this.carcassHoldSide = 'none';
+    this.carcassArmSnapped = false;
+    this.carcassPartStates = {};
+    this.carcassCrawling = false;
+    this.carcassCrawlArms = 2;
+    this.carcassRearLegArmorBroken = false;
+    this.carcassRearLegArmorRegen = 0;
+  }
+
+  private snapArchivedCarcassArmBone(c: {
+    rig: TitanRig;
+    holdSide: 'none' | 'left' | 'right';
+    armSnapped: boolean;
+    holdsTarget: boolean;
+  }) {
+    if (c.armSnapped) return;
+    c.armSnapped = true;
+    const sock = c.holdSide === 'left' ? c.rig.leftHandSocket : c.rig.rightHandSocket;
+    c.rig.root.updateMatrixWorld(true);
+    sock.getWorldPosition(_v1);
+    const boneMat = new THREE.MeshStandardMaterial({ color: '#e8dfd0', roughness: 0.78 });
+    for (let i = 0; i < 6; i++) {
+      const geo = new THREE.BoxGeometry(0.55 + Math.random() * 0.4, 1.6 + Math.random() * 1.2, 0.55);
+      const mesh = new THREE.Mesh(geo, boneMat);
+      const p = _v1.clone();
+      p.x += (Math.random() - 0.5) * 1.6;
+      p.y += (Math.random() - 0.5) * 1.4;
+      p.z += (Math.random() - 0.5) * 1.6;
+      mesh.position.copy(p);
+      this.scene.add(mesh);
+      this.limbDebris.push({
+        mesh,
+        pos: p,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 6, -3 + Math.random() * 3, (Math.random() - 0.5) * 6),
+        rotVel: new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8),
+        age: 0,
+        life: 6.0,
+      });
+    }
+    this.audio.playTitanFootstep(1.0);
+    if (c.holdsTarget && this.targetState === 'grabbed') {
+      c.holdsTarget = false;
+      this.targetState = 'thrown';
+      this.targetHeldSide = 'none';
+      this.targetPos.copy(_v1);
+      this.targetVel.set(0, -3, 0);
+    }
+  }
+
+  private updateArchivedCarcasses(dt: number) {
+    for (let idx = this.archivedCarcasses.length - 1; idx >= 0; idx--) {
+      const c = this.archivedCarcasses[idx];
+      c.age += dt;
+      const decompProg = c.holdMode
+        ? THREE.MathUtils.clamp((c.age - this.CARCASS_HOLD_DECAY_START) / 10.0, 0, 1)
+        : THREE.MathUtils.clamp(c.age / 20.0, 0, 1);
+      const boneDecayProg = c.holdMode
+        ? THREE.MathUtils.clamp((c.age - this.CARCASS_HOLD_DURATION) / 20.0, 0, 1)
+        : THREE.MathUtils.clamp((c.age - 20.0) / 20.0, 0, 1);
+
+      if (c.holdMode && !c.armSnapped && c.age >= this.CARCASS_HOLD_DURATION) {
+        this.snapArchivedCarcassArmBone(c);
+      }
+
+      c.rig.root.visible = true;
+      c.rig.root.position.copy(c.pos);
+      c.rig.root.rotation.y = c.yaw;
+      const mergedStates: Partial<Record<TitanPartKey, PartState>> = { ...c.partStates };
+      if (c.holdMode && c.armSnapped && c.holdSide !== 'none') {
+        if (c.holdSide === 'left') {
+          mergedStates.leftLowerArm = 'severed';
+          mergedStates.leftHand = 'severed';
+        } else {
+          mergedStates.rightLowerArm = 'severed';
+          mergedStates.rightHand = 'severed';
+        }
+      }
+      const archCrawl = this.shouldCarcassStayCrawling(mergedStates, c.crawling);
+      c.rig.updatePose({
+        dt,
+        time: this.elapsed,
+        speed: 0,
+        grounded: true,
+        verticalVel: 0,
+        formationProgress: 1,
+        roarAmount: 0,
+        kneelAmount: archCrawl || c.holdMode || c.titanType === 'armored' ? 0 : 1,
+        standHold: !archCrawl && ((c.holdMode && !c.armSnapped) || (c.titanType === 'armored' && !c.exploded)),
+        eyesClosedOverride: c.holdMode || c.titanType === 'armored',
+        faceDamaged: c.faceDamaged,
+        napeCutAmount: c.napeCut,
+        decomposeProgress: decompProg,
+        boneDecayProgress: boneDecayProg,
+        exploded: c.exploded,
+        legBuckle: c.legBuckle,
+        crawling: archCrawl,
+        crawlArms: c.crawlArms,
+        rearLegArmorBroken: c.titanType === 'armored' ? c.rearLegArmorBroken : false,
+        rearLegArmorRegen: c.titanType === 'armored' ? c.rearLegArmorRegen : 0,
+        holdingSide: c.holdMode && !c.armSnapped ? c.holdSide : 'none',
+        holdGripActive: c.holdMode && !c.armSnapped && c.holdSide !== 'none',
+        titanPartStates: Object.keys(mergedStates).length > 0 ? mergedStates : undefined,
+      });
+      c.rig.root.updateMatrixWorld(true);
+
+      const decayStarted = !c.holdMode || c.age >= this.CARCASS_HOLD_DECAY_START;
+      const isStage2 = c.holdMode ? c.age >= this.CARCASS_HOLD_DURATION : c.age >= 20.0;
+      const intensity = !decayStarted
+        ? 0.4
+        : isStage2
+          ? THREE.MathUtils.clamp((1 - boneDecayProg * 1.65) * 0.14, 0, 0.14)
+          : 0.92;
+      const steamRate = !decayStarted ? 8 : isStage2 ? Math.round(7 * Math.max(0, 1 - boneDecayProg * 1.5)) : 32;
+      const spawnCount = steamRate > 0 ? Math.floor(dt * steamRate) + (Math.random() < (dt * steamRate) % 1 ? 1 : 0) : 0;
+      for (let i = 0; i < Math.min(spawnCount, 4); i++) {
+        this.pickRigBodySteamPos(c.rig, this._steamEmitPos, isStage2 ? 2.0 : 3.2);
+        this.spawnSprite(
+          this.titanSteamSprites,
+          this._steamEmitPos,
+          _worldUp,
+          isStage2 ? 2.6 : 4.6,
+          isStage2 ? 3.8 + Math.random() * 4.5 : 6.8 + Math.random() * 8.5,
+          isStage2 ? 2.0 : 4.0,
+          isStage2 ? 9.0 : 20.5,
+          isStage2 ? 2.2 : 4.0,
+          (isStage2 ? 0.28 : 0.72) * intensity
+        );
+      }
+      if (decayStarted && (!isStage2 || boneDecayProg < 0.78) && Math.random() < dt * (isStage2 ? 5 * (1 - boneDecayProg) : 10)) {
+        this.pickRigBodySteamPos(c.rig, this._steamEmitPos, 3.0);
+        this.spawnSprite(
+          this.dustSprites,
+          this._steamEmitPos,
+          _worldUp,
+          4.5,
+          3.0 + Math.random() * 4.2,
+          2.2,
+          8.5,
+          2.0,
+          isStage2 ? 0.24 * (1 - boneDecayProg) : 0.28
+        );
+      }
+
+      const maxAge = c.holdMode ? 60.0 : 40.0;
+      if (c.age >= maxAge) {
+        if (c.holdsTarget && this.targetState === 'grabbed') {
+          c.holdsTarget = false;
+          this.targetState = 'idle';
+          this.targetHeldSide = 'none';
+        }
+        this.scene.remove(c.rig.root);
+        c.rig.dispose();
+        this.archivedCarcasses.splice(idx, 1);
+      }
+    }
+  }
+
+  private pickRigBodySteamPos(rig: TitanRig, out: THREE.Vector3, spread: number): THREE.Vector3 {
+    rig.headSocket.getWorldPosition(this._titanHeadPos);
+    rig.napeSocket.getWorldPosition(this._titanNapePos);
+    rig.chestSocket.getWorldPosition(this._titanChestPos);
+    rig.leftHandSocket.getWorldPosition(this._titanHandLPos);
+    rig.rightHandSocket.getWorldPosition(this._titanHandRPos);
+    rig.leftFootSocket.getWorldPosition(this._titanFootLPos);
+    rig.rightFootSocket.getWorldPosition(this._titanFootRPos);
 
     const r = Math.random();
     if (r < 0.2) {
@@ -5400,16 +6571,12 @@ export class OdmEngine {
     } else if (r < 0.46) {
       out.copy(this._titanNapePos);
     } else if (r < 0.58) {
-      // Midpoint along left arm (shoulder/forearm -> hand)
       out.lerpVectors(this._titanChestPos, this._titanHandLPos, 0.35 + Math.random() * 0.65);
     } else if (r < 0.7) {
-      // Midpoint along right arm (shoulder/forearm -> hand)
       out.lerpVectors(this._titanChestPos, this._titanHandRPos, 0.35 + Math.random() * 0.65);
     } else if (r < 0.85) {
-      // Left leg (hip/thigh -> knee/calf/foot)
       out.lerpVectors(this._titanChestPos, this._titanFootLPos, 0.45 + Math.random() * 0.55);
     } else {
-      // Right leg (hip/thigh -> knee/calf/foot)
       out.lerpVectors(this._titanChestPos, this._titanFootRPos, 0.45 + Math.random() * 0.55);
     }
 
@@ -5419,16 +6586,29 @@ export class OdmEngine {
     return out;
   }
 
+  private pickTitanBodySteamPos(out: THREE.Vector3, spread: number): THREE.Vector3 {
+    return this.pickRigBodySteamPos(this.titan, out, spread);
+  }
+
   private handleShifterAction() {
     if (this.role !== 'shifter' || this.dead) return;
     if (!this.isPartIntact('head') || !this.isPartIntact('upperTorso')) return;
 
     if (this.titanPhase === 'human') {
+      // Keep any previous Titan carcass in the world so it decomposes & vanishes naturally!
+      if (this.carcassActive) {
+        this.archiveCurrentCarcass();
+      }
       this.carcassActive = false;
       this.carcassAge = 0;
       this.carcassHoldMode = false;
       this.carcassHoldSide = 'none';
       this.carcassArmSnapped = false;
+      this.carcassPartStates = {};
+      this.carcassCrawling = false;
+      this.carcassCrawlArms = 2;
+      this.carcassRearLegArmorBroken = false;
+      this.carcassRearLegArmorRegen = 0;
       this.titan.root.visible = false;
       this.titanPhase = 'biting';
       this.titanPhaseTimer = 0;
@@ -5470,10 +6650,22 @@ export class OdmEngine {
       this.audio.playFleshBite();
       this.pushHud();
     } else if (this.titanPhase === 'napePeek') {
-      // Pressing F while peeking exits; if holding a player, stay STANDING with eyes closed for 40s delayed decay!
+      // Snapshot mutilated limbs, crawling posture & Armored leg armor so exit stays 100% consistent!
+      const exitPen = this.getTitanMovePenalty();
+      this.carcassPartStates = this.snapshotTitanCarcassParts();
+      this.carcassCrawling = exitPen.crawling;
+      this.carcassCrawlArms = exitPen.crawlArms;
+      this.carcassRearLegArmorBroken = this.armoredLegArmorBroken;
+      this.carcassRearLegArmorRegen = this.armoredLegArmorRegen;
+      // Pressing F while peeking exits; if holding a player OR already crawling on the ground, skip kneeling!
       if (this.targetState === 'grabbed') {
         this.carcassHoldMode = true;
         this.carcassHoldSide = this.targetHeldSide;
+        this.carcassArmSnapped = false;
+        this.titanPhase = 'emerging';
+      } else if (this.carcassCrawling) {
+        this.carcassHoldMode = false;
+        this.carcassHoldSide = 'none';
         this.carcassArmSnapped = false;
         this.titanPhase = 'emerging';
       } else {
@@ -5481,6 +6673,7 @@ export class OdmEngine {
         this.carcassHoldSide = 'none';
         this.carcassArmSnapped = false;
         this.titanPhase = 'kneeling';
+        this.collapseImpactFired = false;
       }
       this.titanPhaseTimer = 0;
       this.exitEmergeFired = false;
@@ -5582,14 +6775,14 @@ export class OdmEngine {
       this.bloodPools.push(pool);
     }
 
-    // Pre-allocate blocky rectangular Titan footprint slab decals (each fades out over 10s!)
-    this.footprintGeo = new THREE.BoxGeometry(2.35, 0.08, 3.85);
+    // Pre-allocate unit rectangular Titan footprint slab decals (scaled per Titan foot size; fades over 10s!)
+    this.footprintGeo = new THREE.BoxGeometry(1, 0.08, 1);
     this.fxGeos.push(this.footprintGeo);
     for (let i = 0; i < 48; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: '#3c362c',
+        color: '#342e25',
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.72,
         depthWrite: false,
       });
       this.fxMats.push(mat);
@@ -6135,6 +7328,7 @@ export class OdmEngine {
     this.mindlessGrabberId = null;
     this.mindlessGrabTimer = 0;
     this.camFollowDist = this.humanZoomDist;
+    this.camArmDist = this.humanZoomDist;
     this.megadashTimer = 0;
     this.dodgeTimer = 0;
     this.dodgeTilt = 0;
@@ -6158,6 +7352,8 @@ export class OdmEngine {
     this.ffRightFootTrail.clear();
     this.leftBladeTrail.clear();
     this.rightBladeTrail.clear();
+    this.titanKickTrail.clear();
+    this.titanKickPrevFootValid = false;
     this.weaponMode = 'swords';
     this.leftBagBlades = 6;
     this.rightBagBlades = 6;
@@ -6737,6 +7933,58 @@ export class OdmEngine {
             this.severMindlessPart(m, 'leftUpperLeg');
             this.severMindlessPart(m, 'rightUpperLeg');
           }
+        }
+      }
+    }
+
+    // 10. Thunder Spear vs Armored Sparring Titan & Armored Grabber Titan:
+    //     First blast shatters armor plates on hit zone; exposed Titan takes full kill/blind on follow-up!
+    if (this.sparringActive && this.sparringMode === 'armored' && this.sparringState !== 'dead') {
+      const sRig = this.sparringArmoredTitan;
+      sRig.root.updateMatrixWorld(true);
+      sRig.napeSocket.getWorldPosition(_v1);
+      sRig.headSocket.getWorldPosition(_v2);
+      const dNape = _v1.distanceTo(p);
+      const dHead = _v2.distanceTo(p);
+      const dBody = Math.hypot(this.sparringPos.x - p.x, this.sparringPos.z - p.z);
+      if (dNape <= 22.0 || dHead <= 22.0 || (dBody <= 20.0 && p.y <= 36.0)) {
+        if (!this.sparringArmorBroken) {
+          this.sparringArmorBroken = true;
+          this.sparringState = 'iceBroken';
+          this.sparringTimer = 0;
+          this.audio.playArmorShatter(1.55);
+          this.spawnArmorShardBurst(p, 28, 22.0);
+          this.setHardeningMsg('تحطّم درع المدرّع برمح الرعد! الآن يمكنك ضربه بالسيف أو إطلاق رمح آخر لقتله!');
+        } else {
+          this.sparringState = 'dead';
+          this.sparringTimer = 0;
+          this.sparringPartStates.head = 'severed';
+          this.spawnBloodDrop(_v1, 14, 4.8);
+          this.spawnTitanDebrisBurst(_v1, 24, 1.25);
+          this.setHardeningMsg('تم القضاء على العملاق المدرّع!');
+        }
+      }
+    }
+    if (!this.playerGrabbed && this.grabberIsArmored && this.grabberArmoredTitan.root.visible && !this.grabberDecompActive) {
+      this.grabberArmoredTitan.root.updateMatrixWorld(true);
+      this.grabberArmoredTitan.napeSocket.getWorldPosition(_v1);
+      this.grabberArmoredTitan.mouthSocket.getWorldPosition(_v2);
+      if (_v2.distanceTo(p) <= 20.0 && !this.grabberFaceArmorBroken) {
+        this.grabberFaceArmorBroken = true;
+        this.audio.playArmorShatter(1.45);
+        this.spawnArmorShardBurst(_v2, 24, 19.0);
+        this.setHardeningMsg('انفجر درع وجه المدرّع! الآن السيف يعمي عينيه!');
+      } else if (_v1.distanceTo(p) <= 20.0) {
+        if (!this.grabberNapeArmorBroken) {
+          this.grabberNapeArmorBroken = true;
+          this.audio.playArmorShatter(1.5);
+          this.spawnArmorShardBurst(_v1, 26, 20.0);
+          this.setHardeningMsg('انفجر درع مؤخرة العنق! وجّه ضربة بالسيف أو برمح آخر لقتله!');
+        } else {
+          this.grabberDecompActive = true;
+          this.grabberDecompAge = 0;
+          this.spawnBloodDrop(_v1, 14, 4.5);
+          this.setHardeningMsg('تم قتل العملاق المدرّع!');
         }
       }
     }
@@ -7367,7 +8615,7 @@ export class OdmEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (!this.started) return;
+    if (!this.started || this.studioPaused) return;
 
     if (e.code === 'Backquote' || e.key === '²' || e.key === '`' || e.key === '~') {
       e.preventDefault();
@@ -7493,7 +8741,7 @@ export class OdmEngine {
         if (this.titanPhase === 'titan') {
           // Female prototype has no combat blocking; F always exits nape cleanly.
           // Attack Titan exits in Grab mode (holds F to block in Combat mode).
-          if (this.titanType === 'female' || this.titanCombatMode === 'grab') {
+          if (this.titanCombatMode === 'grab') {
             this.triggerTitanHoldExit();
           }
         } else {
@@ -7505,7 +8753,7 @@ export class OdmEngine {
       return;
     }
     if (e.code === 'KeyR' && this.role === 'shifter' && this.titanPhase === 'titan') {
-      if (this.titanType !== 'attack' || this.crystalFreezeSeqActive) return;
+      if (this.crystalFreezeSeqActive) return;
       if (this.titanCombatMode === 'grab' && this.targetState === 'grabbed') {
         this.triggerTitanGrabOrRelease(this.targetHeldSide === 'left' ? 'left' : 'right');
       }
@@ -7521,22 +8769,23 @@ export class OdmEngine {
       return;
     }
     if (e.code === 'KeyT' && this.role === 'shifter' && this.titanPhase === 'titan') {
-      if (this.titanType !== 'attack' || this.crystalFreezeSeqActive) return;
-      this.toggleTitanHardening();
+      if (this.crystalFreezeSeqActive) return;
+      if (this.titanType === 'armored') this.breakArmoredLegArmor();
+      else this.toggleTitanHardening();
       return;
     }
     if (e.code === 'KeyZ' && this.role === 'shifter' && this.titanPhase === 'titan') {
-      if (this.titanType !== 'attack') return;
-      this.triggerTitanCrystalFreeze();
+      if (this.titanType === 'armored') this.triggerArmoredCharge();
+      else this.triggerTitanCrystalFreeze();
       return;
     }
     if (e.code === 'KeyX' && this.role === 'shifter' && this.titanPhase === 'titan') {
-      if (this.titanType !== 'attack' || this.crystalFreezeSeqActive) return;
+      if (this.crystalFreezeSeqActive) return;
       this.triggerTitanRoarAbility();
       return;
     }
     if (e.code === 'KeyY' && this.role === 'shifter' && this.titanPhase === 'titan') {
-      if (this.titanType !== 'attack' || this.crystalFreezeSeqActive) return;
+      if (this.crystalFreezeSeqActive) return;
       this.triggerTitanEat();
       return;
     }
@@ -7544,7 +8793,7 @@ export class OdmEngine {
       e.code === 'KeyW' &&
       !e.repeat &&
       this.role === 'shifter' &&
-      this.titanType === 'attack' &&
+      this.titanType !== 'armored' &&
       this.titanPhase === 'titan' &&
       !this.grounded &&
       !this.dead &&
@@ -7624,6 +8873,12 @@ export class OdmEngine {
         if (e.code === 'KeyE') {
           if (this.titanCombatMode === 'grab') this.triggerTitanGrabOrRelease('right');
           else this.triggerTitanKick('right');
+          return;
+        }
+        if (e.code === 'KeyC') {
+          if (this.titanType === 'female') this.triggerFemaleHighKick();
+          else if (this.titanType === 'armored') this.triggerArmoredSlam();
+          else this.triggerAttackBullRush();
           return;
         }
       }
@@ -8138,7 +9393,7 @@ export class OdmEngine {
           this.titanFallCrystalFullFired = true;
           _v1.set(this.pos.x, this.pos.y + 16.0, this.pos.z);
           this.spawnShockwave(_v1, _worldUp, 4.0, 42.0, 0.55, '#e0f2fe');
-          this.audio.playElectricCrackle(1.2);
+          this.audio.playIceForm(1.25);
           this.camShake = Math.max(this.camShake, 0.45);
         }
       }
@@ -8196,7 +9451,7 @@ export class OdmEngine {
         for (let k = 0; k < 18; k++) {
           this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 16, 10, 4.2, 15.0, 2.0, 0.68);
         }
-        this.audio.playElectricCrackle(1.2);
+        this.audio.playCrystalShatter(1.3);
         this.camShake = Math.max(this.camShake, 0.72);
         this.pushHud();
       }
@@ -8237,6 +9492,12 @@ export class OdmEngine {
           const sockL = waveP < 0.42 ? this.titan.leftHandSocket : waveP < 0.8 ? this.titan.partSockets.leftLowerArm : this.titan.napeSocket;
           const sockR = waveP < 0.42 ? this.titan.rightHandSocket : waveP < 0.8 ? this.titan.partSockets.rightLowerArm : this.titan.napeSocket;
           const list = sockL === sockR ? [sockL] : [sockL, sockR];
+          if (this.titanType === 'female') {
+            list.push(
+              waveP < 0.45 ? this.titan.leftFootSocket : this.titan.partSockets.leftLowerLeg,
+              waveP < 0.45 ? this.titan.rightFootSocket : this.titan.partSockets.rightLowerLeg
+            );
+          }
           for (const sk of list) {
             sk.getWorldPosition(_v1);
             this._arcEnd.copy(_v1);
@@ -8270,15 +9531,49 @@ export class OdmEngine {
       const roarP = 1 - this.titanRoarAbilityTimer / this.TITAN_ROAR_DURATION;
       const roarEnv = Math.sin(Math.min(1, roarP) * Math.PI);
       this.titanRoarWavePulse -= dt;
-      if (this.titanRoarWavePulse <= 0 && roarEnv > 0.28) {
-        this.titanRoarWavePulse = 0.34;
+      if (this.titanRoarWavePulse <= 0 && roarEnv > 0.25) {
+        this.titanRoarWavePulse = this.titanRoarIntense ? 0.22 : 0.34;
         this.titan.root.updateMatrixWorld(true);
         this.titan.mouthSocket.getWorldPosition(_v1);
         this._arcStart.set(-Math.sin(this.playerYaw), 0.14, -Math.cos(this.playerYaw)).normalize();
-        const maxR = 38.0 + roarEnv * 20.0;
-        this.spawnShockwave(_v1, this._arcStart, 2.2, maxR, 0.88, '#fef08a', true);
+        const maxR = (this.titanRoarIntense ? 54.0 : 38.0) + roarEnv * (this.titanRoarIntense ? 34.0 : 20.0);
+        this.spawnShockwave(
+          _v1,
+          this._arcStart,
+          this.titanRoarIntense ? 2.8 : 2.2,
+          maxR,
+          this.titanRoarIntense ? 0.94 : 0.88,
+          this.titanRoarIntense ? '#fecdd3' : '#fef08a',
+          true
+        );
       }
-      this.camShake = Math.max(this.camShake, 0.28 * roarEnv);
+      if (this.titanType === 'female' && roarEnv > 0.15 && Math.random() < dt * (this.titanRoarIntense ? 14 : 9)) {
+        this.titan.root.updateMatrixWorld(true);
+        this.titan.mouthSocket.getWorldPosition(_v1);
+        this._arcEnd.set(
+          _v1.x + (Math.random() - 0.5) * 3.8,
+          _v1.y + (Math.random() - 0.5) * 3.6,
+          _v1.z + (Math.random() - 0.5) * 3.8
+        );
+        this._arcStart.set(
+          _v1.x + (Math.random() - 0.5) * 11.5,
+          _v1.y + (Math.random() - 0.5) * 9.5,
+          _v1.z + (Math.random() - 0.5) * 11.5
+        );
+        this.lightning.spawnArc(this._arcStart, this._arcEnd, {
+          width: this.titanRoarIntense ? 0.16 : 0.12,
+          jitter: 0.62,
+          segments: 7,
+          branches: 1,
+          life: 0.18,
+          colorGlow: this.titanRoarIntense ? '#fda4af' : '#bae6fd',
+        });
+        this.spawnSprite(this.blueSparkSprites, this._arcEnd, _worldUp, 11, 7 + Math.random() * 10, 0.56, 0.1, 0.3, 0.95);
+      }
+      this.camShake = Math.max(this.camShake, (this.titanRoarIntense ? 0.56 : 0.28) * roarEnv);
+      if (this.titanRoarAbilityTimer <= 0) {
+        this.titanRoarIntense = false;
+      }
     }
     if (this.titanRoarDistort > 0) {
       this.titanRoarDistort = Math.max(0, this.titanRoarDistort - dt * 0.68);
@@ -8331,8 +9626,10 @@ export class OdmEngine {
         this.crystalShatterFxTimer -= dt;
         if (this.crystalShatterFxTimer <= 0) {
           this.crystalShatterFxTimer = 0.075;
-          this.frozenTitan.root.updateMatrixWorld(true);
-          this.frozenTitan.chestSocket.getWorldPosition(_v1);
+          const activeFrozenArc =
+            this.crystalStatueTitanType === 'female' ? this.frozenFemaleTitan : this.frozenTitan;
+          activeFrozenArc.root.updateMatrixWorld(true);
+          activeFrozenArc.chestSocket.getWorldPosition(_v1);
           const rad = 2.0 + this.crystalStatueFreezeWave * 9.0;
           this._arcStart.set(
             _v1.x + (Math.random() - 0.5) * rad * 1.4,
@@ -8432,10 +9729,13 @@ export class OdmEngine {
               1
             )
           : 0;
-      this.frozenTitan.root.visible = true;
-      this.frozenTitan.root.position.copy(this.crystalStatuePos);
-      this.frozenTitan.root.rotation.y = this.crystalStatueYaw;
-      this.frozenTitan.updatePose({
+      const activeFrozen =
+        this.crystalStatueTitanType === 'female' ? this.frozenFemaleTitan : this.frozenTitan;
+      this.frozenTitan.root.visible = this.crystalStatueTitanType !== 'female';
+      this.frozenFemaleTitan.root.visible = this.crystalStatueTitanType === 'female';
+      activeFrozen.root.position.copy(this.crystalStatuePos);
+      activeFrozen.root.rotation.y = this.crystalStatueYaw;
+      activeFrozen.updatePose({
         dt,
         time: this.elapsed,
         speed: 0,
@@ -8582,6 +9882,7 @@ export class OdmEngine {
         this.crystalStatueFreezeWave = 0;
         this.crystalStatueExpandAge = 0;
         this.frozenTitan.root.visible = false;
+        this.frozenFemaleTitan.root.visible = false;
         this.clearCrystalEnvironment();
       }
     }
@@ -8591,11 +9892,19 @@ export class OdmEngine {
     this.dodgeTilt = THREE.MathUtils.damp(this.dodgeTilt, 0, 12, dt);
 
     // Keep Thunder-Spear-blasted Grabber Titan standing ALIVE with ruined face, dripping blood & steam (fast 10s eye heal!)
-    if (!this.playerGrabbed && !this.grabberDecompActive && this.grabberFaceDamaged && this.grabberTitan.root.visible) {
-      this.grabberFaceRecoveryTimer = Math.max(0, this.grabberFaceRecoveryTimer - dt);
-      this.grabberTitan.root.position.copy(this.grabberTitanPos);
-      this.grabberTitan.root.rotation.y = this.grabberTitanYaw;
-      this.grabberTitan.updatePose({
+    const activeG = this.activeGrabberRig();
+    if (
+      !this.playerGrabbed &&
+      !this.grabberDecompActive &&
+      (this.grabberFaceDamaged || (this.grabberIsArmored && this.grabberFaceArmorBroken)) &&
+      activeG.root.visible
+    ) {
+      if (this.grabberFaceDamaged) {
+        this.grabberFaceRecoveryTimer = Math.max(0, this.grabberFaceRecoveryTimer - dt);
+      }
+      activeG.root.position.copy(this.grabberTitanPos);
+      activeG.root.rotation.y = this.grabberTitanYaw;
+      activeG.updatePose({
         dt,
         time: this.elapsed,
         speed: 0,
@@ -8607,31 +9916,34 @@ export class OdmEngine {
         napeCutAmount: 0,
         decomposeProgress: 0,
         boneDecayProgress: 0,
-        faceDamaged: true,
+        faceDamaged: this.grabberFaceDamaged,
+        armoredShellBroken: this.grabberIsArmored && (this.grabberFaceArmorBroken || this.grabberNapeArmorBroken),
         combatMode: 'grab',
         holdingSide: 'none',
       });
-      this.grabberTitan.root.updateMatrixWorld(true);
-      this.grabberFaceBloodTimer -= dt;
-      if (this.grabberFaceBloodTimer <= 0) {
-        this.grabberFaceBloodTimer = 0.09;
-        this.grabberTitan.mouthSocket.getWorldPosition(_v1);
-        this.spawnBloodDrop(_v1, 3.2, 0.6);
-        this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 2.2, 4.2, 1.8, 7.0, 1.7, 0.52);
-      }
-      if (this.grabberFaceRecoveryTimer <= 0) {
-        this.grabberFaceDamaged = false;
+      activeG.root.updateMatrixWorld(true);
+      if (this.grabberFaceDamaged) {
+        this.grabberFaceBloodTimer -= dt;
+        if (this.grabberFaceBloodTimer <= 0) {
+          this.grabberFaceBloodTimer = 0.09;
+          activeG.mouthSocket.getWorldPosition(_v1);
+          this.spawnBloodDrop(_v1, 3.2, 0.6);
+          this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 2.2, 4.2, 1.8, 7.0, 1.7, 0.52);
+        }
+        if (this.grabberFaceRecoveryTimer <= 0) {
+          this.grabberFaceDamaged = false;
+        }
       }
     }
 
     // Update Grabber Titan carcass decomposition after blade escape or bone snap
-    if (!this.playerGrabbed && this.grabberDecompActive && this.grabberTitan.root.visible) {
+    if (!this.playerGrabbed && this.grabberDecompActive && activeG.root.visible) {
       this.grabberDecompAge += dt;
       const gDecomp = THREE.MathUtils.clamp(this.grabberDecompAge / 20.0, 0, 1);
       const gBoneDecay = THREE.MathUtils.clamp((this.grabberDecompAge - 20.0) / 20.0, 0, 1);
-      this.grabberTitan.root.position.copy(this.grabberTitanPos);
-      this.grabberTitan.root.rotation.y = this.grabberTitanYaw;
-      this.grabberTitan.updatePose({
+      activeG.root.position.copy(this.grabberTitanPos);
+      activeG.root.rotation.y = this.grabberTitanYaw;
+      activeG.updatePose({
         dt,
         time: this.elapsed,
         speed: 0,
@@ -8646,6 +9958,7 @@ export class OdmEngine {
         standHold: !this.grabberArmSnapped && !this.grabberHandSevered,
         eyesClosedOverride: true,
         faceDamaged: this.grabberFaceDamaged,
+        armoredShellBroken: this.grabberIsArmored && (this.grabberFaceArmorBroken || this.grabberNapeArmorBroken),
         holdingSide: this.grabberArmSnapped ? 'none' : 'right',
         holdGripActive: !this.grabberArmSnapped && !this.grabberHandSevered,
         titanPartStates: this.grabberArmSnapped
@@ -8654,14 +9967,24 @@ export class OdmEngine {
             ? { rightHand: 'severed' }
             : undefined,
       });
-      if (Math.random() < dt * 18) {
-        this.grabberTitan.rightHandSocket.getWorldPosition(_v1);
-        this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 2.8, 5.2, 2.2, 9.5, 2.1, 0.56);
+      // Fade steam dramatically once only bones remain!
+      const gSteamFade = gBoneDecay > 0 ? THREE.MathUtils.clamp((1 - gBoneDecay * 1.65) * 0.14, 0, 0.14) : 1.0;
+      if (gSteamFade > 0.01 && Math.random() < dt * (18 * gSteamFade)) {
+        activeG.rightHandSocket.getWorldPosition(_v1);
+        this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 2.8, 5.2, 2.2, 9.5, 2.1, 0.56 * gSteamFade);
       }
       if (this.grabberDecompAge >= 40.0) {
         this.grabberDecompActive = false;
         this.grabberTitan.root.visible = false;
+        this.grabberArmoredTitan.root.visible = false;
+        this.grabberIsArmored = false;
+        this.grabberFaceArmorBroken = false;
+        this.grabberNapeArmorBroken = false;
       }
+    }
+
+    if (this.role === 'human' && this.sparringActive) {
+      this.updateSparringTitan(dt);
     }
 
     // While Human player is grabbed by a Titan: completely lock movement/weapons/actions!
@@ -8749,10 +10072,10 @@ export class OdmEngine {
           gDecomp = THREE.MathUtils.clamp((this.playerGrabTrapTimer - 30.0) / 10.0, 0, 1);
         }
       }
-      this.grabberTitan.root.visible = true;
-      this.grabberTitan.root.position.copy(this.grabberTitanPos);
-      this.grabberTitan.root.rotation.y = this.grabberTitanYaw;
-      this.grabberTitan.updatePose({
+      activeG.root.visible = true;
+      activeG.root.position.copy(this.grabberTitanPos);
+      activeG.root.rotation.y = this.grabberTitanYaw;
+      activeG.updatePose({
         dt,
         time: this.elapsed,
         speed: 0,
@@ -8767,12 +10090,13 @@ export class OdmEngine {
         standHold: true,
         eyesClosedOverride: !this.playerGrabHasBlade && !this.playerGrabHasSpear,
         faceDamaged: this.grabberFaceDamaged,
+        armoredShellBroken: this.grabberIsArmored && (this.grabberFaceArmorBroken || this.grabberNapeArmorBroken),
         combatMode: 'grab',
         holdingSide: 'right',
         holdGripActive: true,
       });
-      this.grabberTitan.root.updateMatrixWorld(true);
-      this.grabberTitan.rightHandSocket.getWorldPosition(this.pos);
+      activeG.root.updateMatrixWorld(true);
+      activeG.rightHandSocket.getWorldPosition(this.pos);
       this.vel.set(0, 0, 0);
       this.grounded = false;
       this.sliding = false;
@@ -9160,25 +10484,44 @@ export class OdmEngine {
       const crawlingNow = this.isCrawling();
       const hoppingNow = this.isHopping();
       const sprinting = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
-      let runSpeed = sprinting ? 32.0 : 22.0;
+      // Human player walk & sprint speeds only (ODM/hook/gas speeds untouched!)
+      let runSpeed = sprinting ? 14.5 : 8.5;
       if (this.dead || lockedInShifterAnim) {
         runSpeed = 0;
       } else if (isTitan) {
         const pen = this.getTitanMovePenalty();
-        if (this.titanTripTimer > 0) {
+        const isFemale = this.titanType === 'female';
+        const isArmored = this.titanType === 'armored';
+        const specialLocked =
+          this.titanAttackAction === 'highKick' ||
+          this.titanAttackAction === 'legCaught' ||
+          this.titanAttackAction === 'bullRush' ||
+          this.titanAttackAction === 'tackleMount' ||
+          this.titanAttackAction === 'shovedOff' ||
+          this.titanAttackAction === 'armoredCharge' ||
+          this.titanAttackAction === 'armoredSlam' ||
+          this.titanAttackAction === 'armoredArmSlamR' ||
+          this.titanAttackAction === 'armoredArmSlamL';
+        if (this.titanTripTimer > 0 || specialLocked) {
           runSpeed = 0;
         } else if (pen.crawling) {
-          if (pen.crawlArms >= 2) runSpeed = sprinting ? 19.0 : 12.0;
-          else if (pen.crawlArms === 1) runSpeed = 6.5;
+          if (pen.crawlArms >= 2) runSpeed = sprinting ? (isFemale ? 21.5 : 19.0) : (isFemale ? 14.0 : 12.0);
+          else if (pen.crawlArms === 1) runSpeed = isFemale ? 7.5 : 6.5;
           else runSpeed = 0;
         } else if (pen.missingLeg) {
           // Lower/upper leg lost: cannot sprint or kick, slow limping walk only
-          runSpeed = 13.0;
+          runSpeed = isFemale ? 15.0 : isArmored ? 11.0 : 13.0;
         } else if (pen.footOnlyInjured) {
-          // Only foot lost: can still sprint/run and kick, just slower
-          runSpeed = sprinting ? 28.0 : 16.5;
+          // Only foot lost: can still sprint/run when rear armor broken, slower heavy walk otherwise
+          runSpeed = sprinting && (!isArmored || this.armoredLegArmorBroken)
+            ? (isFemale ? 34.0 : isArmored ? 22.0 : 28.0)
+            : (isFemale ? 18.5 : isArmored ? 12.5 : 16.5);
+        } else if (isArmored) {
+          // Armored Titan strictly walks heavy & slow until rear lower-leg armor is broken via T!
+          runSpeed = sprinting && this.armoredLegArmorBroken ? 32.0 : 14.0;
         } else {
-          runSpeed = sprinting ? 44.0 : 22.0;
+          // Female Titan is faster and more agile than Attack Titan
+          runSpeed = isFemale ? (sprinting ? 52.0 : 26.5) : (sprinting ? 44.0 : 22.0);
           // Both arms severed: sustained sprinting causes Titan to lose balance & trip forward!
           if (pen.armless && sprinting && _v1.lengthSq() > 0.1) {
             this.titanTripBuild += dt;
@@ -9201,7 +10544,7 @@ export class OdmEngine {
       } else if (crawlingNow) {
         runSpeed = hasAnyArm ? 6.8 : 0;
       } else if (hoppingNow) {
-        runSpeed = sprinting ? 16.5 : 12.2;
+        runSpeed = sprinting ? 9.5 : 6.5;
       }
 
       if (this.momentumSlideActive && !this.dead && !this.lowerTorsoFatalCrawl && !crawlingNow && !isTitan && !lockedInShifterAnim) {
@@ -9350,17 +10693,7 @@ export class OdmEngine {
       this.vel.multiplyScalar(cap / spd);
     }
 
-    if (this.crystalFreezeSeqActive || this.titanFallCrystalState === 'cracking') {
-      if (this.crystalFreezeSeqActive) {
-        this.pos.copy(this.crystalStatuePos);
-        this.playerYaw = this.crystalStatueYaw;
-      }
-      this.vel.set(0, 0, 0);
-    } else {
-      this.pos.addScaledVector(this.vel, dt);
-    }
-
-    // ── AABB Rectangular Block Collisions ──
+    // ── Substepped AABB Rectangular Block Collisions (prevents high-speed ODM wall tunneling!) ──
     const wasGrounded = this.grounded;
     const prevVelY = this.vel.y;
     this.grounded = false;
@@ -9368,45 +10701,64 @@ export class OdmEngine {
     const playerRadius = this.titanPhase === 'titan' ? 7.2 : 0.62;
     const playerHeight = this.titanPhase === 'titan' ? 46.0 : 2.75;
 
-    // Enforce solid unpassable Crystal Statue + Outer Perimeter Ice Walls + Shifter Test Pillars + Mindless Arena Towers!
-    for (let i = 0; i < this.world.colliders.length; i++) {
-      const col: TowerCollider = this.world.colliders[i];
-      const isCrystalWall =
-        col.id === this.CRYSTAL_COLLIDER_ID || col.id.startsWith(this.CRYSTAL_BRIDGE_COLLIDER_ID);
-      const isTitanObstacle = col.id === 'height-ruler-wall-60m' || col.id.startsWith('titan-pillar-');
-      const isArenaTower = col.id.startsWith('mindless-tower-');
-      if (this.role === 'shifter' && !isCrystalWall && !isTitanObstacle && !isArenaTower) continue;
-      if (this.role === 'human' && isTitanObstacle) continue;
-      if (isCrystalWall && !this.crystalStatueActive) continue;
-        const dx = this.pos.x - col.x;
-        const dz = this.pos.z - col.z;
-        const ex = col.halfW + playerRadius;
-        const ez = col.halfD + playerRadius;
+    if (this.crystalFreezeSeqActive || this.titanFallCrystalState === 'cracking') {
+      if (this.crystalFreezeSeqActive) {
+        this.pos.copy(this.crystalStatuePos);
+        this.playerYaw = this.crystalStatueYaw;
+      }
+      this.vel.set(0, 0, 0);
+    } else {
+      const moveDist = this.vel.length() * dt;
+      const maxStep = Math.max(0.38, playerRadius * 0.85);
+      const substeps = Math.min(12, Math.max(1, Math.ceil(moveDist / maxStep)));
+      const subDt = dt / substeps;
 
-        if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
-          if (this.pos.y >= col.height - 1.15 && this.pos.y <= col.height + 0.7 && this.vel.y <= 0.6) {
-            this.pos.y = col.height;
-            this.vel.y = 0;
-            this.grounded = true;
-            this.jumpedUnhooked = false;
-            if (!wasGrounded && (Math.hypot(this.vel.x, this.vel.z) > 46 || this.megadashTimer > 0)) {
-              this.momentumSlideActive = true;
-            }
-          } else if (this.pos.y < col.height && this.pos.y + playerHeight > 0) {
-            const penX = ex - Math.abs(dx);
-            const penZ = ez - Math.abs(dz);
-            if (penX < penZ) {
-              const sx = dx >= 0 ? 1 : -1;
-              this.pos.x = col.x + sx * ex;
-              if (this.vel.x * sx < 0) this.vel.x = 0;
-            } else {
-              const sz = dz >= 0 ? 1 : -1;
-              this.pos.z = col.z + sz * ez;
-              if (this.vel.z * sz < 0) this.vel.z = 0;
+      for (let step = 0; step < substeps; step++) {
+        this.pos.addScaledVector(this.vel, subDt);
+
+        for (let i = 0; i < this.world.colliders.length; i++) {
+          const col: TowerCollider = this.world.colliders[i];
+          const isCrystalWall =
+            col.id === this.CRYSTAL_COLLIDER_ID || col.id.startsWith(this.CRYSTAL_BRIDGE_COLLIDER_ID);
+          const isTitanObstacle =
+            col.id === 'height-ruler-wall-60m' ||
+            col.id.startsWith('titan-pillar-') ||
+            col.id === this.ARMORED_WALL_COLLIDER_ID;
+          const isArenaTower = col.id.startsWith('mindless-tower-');
+          if (this.role === 'shifter' && !isCrystalWall && !isTitanObstacle && !isArenaTower) continue;
+          if (this.role === 'human' && col.id !== this.ARMORED_WALL_COLLIDER_ID && isTitanObstacle) continue;
+          if (isCrystalWall && !this.crystalStatueActive) continue;
+          const dx = this.pos.x - col.x;
+          const dz = this.pos.z - col.z;
+          const ex = col.halfW + playerRadius;
+          const ez = col.halfD + playerRadius;
+
+          if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
+            if (this.pos.y >= col.height - 1.15 && this.pos.y <= col.height + 0.7 && this.vel.y <= 0.6) {
+              this.pos.y = col.height;
+              this.vel.y = 0;
+              this.grounded = true;
+              this.jumpedUnhooked = false;
+              if (!wasGrounded && (Math.hypot(this.vel.x, this.vel.z) > 46 || this.megadashTimer > 0)) {
+                this.momentumSlideActive = true;
+              }
+            } else if (this.pos.y < col.height && this.pos.y + playerHeight > 0) {
+              const penX = ex - Math.abs(dx);
+              const penZ = ez - Math.abs(dz);
+              if (penX < penZ) {
+                const sx = dx >= 0 ? 1 : -1;
+                this.pos.x = col.x + sx * ex;
+                if (this.vel.x * sx < 0) this.vel.x = 0;
+              } else {
+                const sz = dz >= 0 ? 1 : -1;
+                this.pos.z = col.z + sz * ez;
+                if (this.vel.z * sz < 0) this.vel.z = 0;
+              }
             }
           }
         }
       }
+    }
 
     if (this.pos.y <= 0) {
       this.pos.y = 0;
@@ -9423,6 +10775,10 @@ export class OdmEngine {
               this.titanParts[lk].state = 'regenerating';
               this.titanRegenTimers[lk] = 0;
             }
+            if (this.titanType === 'armored') {
+              this.armoredLegArmorBroken = true;
+              this.armoredLegArmorRegen = 0;
+            }
             this.audio.playRpgExplosion();
             this.audio.playTitanFootstep(1.9);
             this.camShake = Math.max(this.camShake, 1.55);
@@ -9437,9 +10793,6 @@ export class OdmEngine {
           } else if (this.titanPhase === 'titan') {
             const wasPendingRoar = this.titanPendingLandRoar;
             const fallDrop = Math.max(0, this.titanPeakY - this.pos.y);
-            // Catastrophic lower-body explosion ONLY from VERY HIGH sky drops!
-            const wasHighSlam =
-              (this.titanFreeFalling || fallDrop >= 95) && (fallDrop >= 115 || prevVelY <= -130);
             this.titanFreeFalling = false;
             this.titanPeakY = 0;
             if (this.titanFallCrystalState === 'encased') {
@@ -9553,6 +10906,7 @@ export class OdmEngine {
                 this.titanFallCrystalGroup.visible = false;
                 this.carcassActive = true;
                 this.carcassAge = 0;
+                this.carcassPartStates = this.snapshotTitanCarcassParts();
                 this.titanCarcassExploded = true;
                 this.titanCarcassPos.copy(this.pos);
                 this.titanCarcassYaw = this.playerYaw;
@@ -9578,63 +10932,132 @@ export class OdmEngine {
                 }
               }
               this.pushHud();
-            } else if (wasPendingRoar) {
-              // First landing after a mid-air transformation: massive boom + roar on the ground (no explosion!)
-              this.titanPendingLandRoar = false;
-              this.vel.set(0, 0, 0);
-              this.audio.playTitanFootstep(2.0);
-              this.camShake = Math.max(this.camShake, 1.55);
-              _v1.set(this.pos.x, 0.45, this.pos.z);
-              this.spawnShockwave(_v1, _worldUp, 4.5, 44.0, 0.88, '#e8dac4');
-              for (let k = 0; k < 24; k++) {
-                this.spawnSprite(this.dustSprites, _v1, _worldUp, 26, 9 + Math.random() * 11, 4.6, 18.0, 2.0, 0.78);
-              }
-              this.titanPhase = 'roaring';
-              this.titanPhaseTimer = 0;
-              this.roarFired = false;
-              this.roarWaveTimer = 0;
-              this.pushHud();
-            } else if (wasHighSlam) {
-              // CATASTROPHIC FREEFALL EXPLOSION: blows away lower half, leaves ONLY Head + Upper Torso!
-              this.titanPhase = 'explodeExit';
-              this.titanPhaseTimer = 0;
-              this.titanCarcassPos.copy(this.pos);
-              this.titanCarcassYaw = this.playerYaw;
-              this.titanCarcassExploded = true;
-              this.exitEmergeFired = false;
-              this.vel.set(0, 0, 0);
-              const explodeKeys: TitanPartKey[] = [
-                'lowerTorso',
-                'leftUpperLeg',
-                'leftLowerLeg',
-                'leftFoot',
-                'rightUpperLeg',
-                'rightLowerLeg',
-                'rightFoot',
-              ];
-              for (const ek of explodeKeys) {
-                this.titanParts[ek].hp = 0;
-                this.titanParts[ek].state = 'severed';
-              }
-              this.titanHp = Math.max(0, this.titanHp - 4000);
-              this.audio.playRpgExplosion();
-              this.audio.playTitanFootstep(2.0);
-              this.camShake = 2.0;
-              _v1.set(this.pos.x, 1.4, this.pos.z);
-              this.spawnShockwave(_v1, _worldUp, 4.0, 56.0, 0.95, '#ffedd5');
-              this.spawnTitanDebrisBurst(_v1, 42, 1.85);
-              for (let k = 0; k < 28; k++) {
-                this.spawnSprite(this.dustSprites, _v1, _worldUp, 30, 10 + Math.random() * 12, 5.5, 22.0, 2.2, 0.8);
-                this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 22, 10 + Math.random() * 14, 5.0, 22.0, 3.0, 0.78);
-              }
-              this.pushHud();
             } else {
-              this.audio.playTitanFootstep(1.35);
-              this.camShake = Math.max(this.camShake, 0.75);
-              _v1.set(this.pos.x, 0.35, this.pos.z);
-              this.spawnShockwave(_v1, _worldUp, 3.8, 24.0, 0.68, '#d6c5ad');
-              for (let k = 0; k < 14; k++) {
-                this.spawnSprite(this.dustSprites, _v1, _worldUp, 18, 6 + Math.random() * 7, 3.2, 11.5, 1.4, 0.68);
+              const landOutcome = resolveTitanLandingOutcome({
+                titanType: this.titanType,
+                armoredLegArmorBroken: this.armoredLegArmorBroken,
+                titanHardened: this.titanHardened,
+                wasPendingRoar,
+                fallDrop,
+                prevVelY,
+              });
+              if (landOutcome !== 'pendingRoar') {
+                this.titanPendingLandRoar = false;
+              }
+              if (landOutcome === 'armoredBreakArmor') {
+                // Armored Titan freefall (armor intact): shatters FULL lower-leg armor silently (no steam/smoke!) & survives standing!
+                this.vel.set(0, 0, 0);
+                this.armoredLegArmorBroken = true;
+                this.armoredLegArmorRegen = 0;
+                this.titanHp = Math.max(250, this.titanHp - 400);
+                this.audio.playArmorShatter(1.65);
+                this.audio.playTitanFootstep(2.0);
+                this.camShake = Math.max(this.camShake, 1.45);
+                _v1.set(this.pos.x, 0.5, this.pos.z);
+                this.spawnShockwave(_v1, _worldUp, 4.5, 48.0, 0.85, '#e8dcc0');
+                for (const sock of [this.titan.leftFootSocket, this.titan.rightFootSocket]) {
+                  sock.getWorldPosition(_v2);
+                  _v2.y += 6.0;
+                  this.spawnArmorShardBurst(_v2, 22, 20.0);
+                }
+                for (let k = 0; k < 20; k++) {
+                  this.spawnSprite(this.dustSprites, _v1, _worldUp, 26, 9 + Math.random() * 11, 4.6, 17.5, 1.9, 0.78);
+                }
+                this.setHardeningMsg('سقوط المدرّع: تحطم درع الساقين السفلي بالكامل وبدأ بالتشكّل بصمت!');
+                this.pushHud();
+              } else if (landOutcome === 'armoredExplodeLegs') {
+                // Armored Titan freefall (leg armor ALREADY broken): explode lower legs, pause armor regen until legs return, & crawl!
+                this.vel.set(0, 0, 0);
+                this.armoredLegArmorBroken = true;
+                this.armoredLegArmorRegen = 0;
+                const severLegs: TitanPartKey[] = ['leftLowerLeg', 'leftFoot', 'rightLowerLeg', 'rightFoot'];
+                for (const lk of severLegs) {
+                  this.titanParts[lk].hp = 0;
+                  this.titanParts[lk].state = 'regenerating';
+                  this.titanRegenTimers[lk] = 0;
+                }
+                this.titanHp = Math.max(250, this.titanHp - 950);
+                this.audio.playRpgExplosion();
+                this.audio.playTitanFootstep(2.0);
+                this.camShake = Math.max(this.camShake, 1.75);
+                _v1.set(this.pos.x, 0.8, this.pos.z);
+                this.spawnShockwave(_v1, _worldUp, 4.2, 46.0, 0.9, '#fecaca');
+                this.spawnTitanDebrisBurst(_v1, 30, 1.55);
+                for (let k = 0; k < 24; k++) {
+                  this.spawnSprite(this.dustSprites, _v1, _worldUp, 28, 9 + Math.random() * 11, 5.0, 19.0, 2.1, 0.8);
+                  this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 20, 9 + Math.random() * 12, 4.5, 19.0, 2.6, 0.76);
+                }
+                this.setHardeningMsg('انفجرت ساقا المدرّع — يزحف وتوقف نمو الدرع حتى تعود الساقان!');
+                this.pushHud();
+              } else if (landOutcome === 'femaleBreakFootIce') {
+                // Female Titan with T ice/crystal hardening on legs/feet: ONLY the crystal breaks, stays transformed!
+                this.vel.set(0, 0, 0);
+                this.titanHardened = false;
+                this.titanHardeningTimer = 0;
+                this.ensureSharedDiamondChunkMaterials();
+                this.audio.playCrystalShatter(1.45);
+                this.audio.playTitanFootstep(1.8);
+                this.camShake = Math.max(this.camShake, 1.25);
+                _v1.set(this.pos.x, 0.6, this.pos.z);
+                this.spawnShockwave(_v1, _worldUp, 4.0, 44.0, 0.78, '#bae6fd');
+                for (const sock of [this.titan.leftFootSocket, this.titan.rightFootSocket]) {
+                  sock.getWorldPosition(_v2);
+                  for (let k = 0; k < 12; k++) {
+                    _v3.set((Math.random() - 0.5) * 2, 0.35 + Math.random() * 0.8, (Math.random() - 0.5) * 2).normalize();
+                    this.spawnDiamondShatterChunk(_v2, _v3, 1.35);
+                  }
+                }
+                for (let k = 0; k < 16; k++) {
+                  this.spawnSprite(this.dustSprites, _v1, _worldUp, 22, 8 + Math.random() * 10, 4.0, 15.0, 1.7, 0.72);
+                }
+                this.setHardeningMsg('تحطّم جليد القدمين فقط وبقيت العملاق الأنثى متحولة!');
+                this.pushHud();
+              } else if (landOutcome === 'explodeLegs') {
+                // High freefall for Attack / Female Titan: explode ONLY lower legs/feet & crawl (NO roar/death/eject!)
+                this.vel.set(0, 0, 0);
+                const severLegs: TitanPartKey[] = ['leftLowerLeg', 'leftFoot', 'rightLowerLeg', 'rightFoot'];
+                for (const lk of severLegs) {
+                  this.titanParts[lk].hp = 0;
+                  this.titanParts[lk].state = 'regenerating';
+                  this.titanRegenTimers[lk] = 0;
+                }
+                this.titanHp = Math.max(250, this.titanHp - 900);
+                this.audio.playRpgExplosion();
+                this.audio.playTitanFootstep(2.0);
+                this.camShake = Math.max(this.camShake, 1.7);
+                _v1.set(this.pos.x, 0.8, this.pos.z);
+                this.spawnShockwave(_v1, _worldUp, 4.0, 46.0, 0.88, '#fecaca');
+                this.spawnTitanDebrisBurst(_v1, 30, 1.55);
+                for (let k = 0; k < 24; k++) {
+                  this.spawnSprite(this.dustSprites, _v1, _worldUp, 28, 9 + Math.random() * 11, 5.0, 19.0, 2.0, 0.78);
+                  this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 20, 9 + Math.random() * 12, 4.4, 18.0, 2.6, 0.76);
+                }
+                this.setHardeningMsg('انفجرت الساقان — يزحف العملاق حتى يتجددا!');
+                this.pushHud();
+              } else if (landOutcome === 'pendingRoar') {
+                // First soft/normal landing after a mid-air transformation: massive boom + roar on the ground!
+                this.titanPendingLandRoar = false;
+                this.vel.set(0, 0, 0);
+                this.audio.playTitanFootstep(2.0);
+                this.camShake = Math.max(this.camShake, 1.55);
+                _v1.set(this.pos.x, 0.45, this.pos.z);
+                this.spawnShockwave(_v1, _worldUp, 4.5, 44.0, 0.88, '#e8dac4');
+                for (let k = 0; k < 24; k++) {
+                  this.spawnSprite(this.dustSprites, _v1, _worldUp, 26, 9 + Math.random() * 11, 4.6, 18.0, 2.0, 0.78);
+                }
+                this.titanPhase = 'roaring';
+                this.titanPhaseTimer = 0;
+                this.roarFired = false;
+                this.roarWaveTimer = 0;
+                this.pushHud();
+              } else {
+                this.audio.playTitanFootstep(1.35);
+                this.camShake = Math.max(this.camShake, 0.75);
+                _v1.set(this.pos.x, 0.35, this.pos.z);
+                this.spawnShockwave(_v1, _worldUp, 3.8, 24.0, 0.68, '#d6c5ad');
+                for (let k = 0; k < 14; k++) {
+                  this.spawnSprite(this.dustSprites, _v1, _worldUp, 18, 6 + Math.random() * 7, 3.2, 11.5, 1.4, 0.68);
+                }
               }
             }
           } else {
@@ -9700,7 +11123,16 @@ export class OdmEngine {
       this.titanPhase === 'fallingExit' ||
       this.titanPhase === 'explodeExit' ||
       this.titanPhase === 'kneeling' ||
-      this.titanPhase === 'emerging';
+      this.titanPhase === 'emerging' ||
+      this.titanAttackAction === 'shovedOff' ||
+      this.titanAttackAction === 'legCaught' ||
+      this.titanAttackAction === 'highKick' ||
+      this.titanAttackAction === 'bullRush' ||
+      this.titanAttackAction === 'tackleMount' ||
+      this.titanAttackAction === 'armoredCharge' ||
+      this.titanAttackAction === 'armoredSlam' ||
+      this.titanAttackAction === 'armoredArmSlamR' ||
+      this.titanAttackAction === 'armoredArmSlamL';
     let targetYaw = this.playerYaw;
     if (this.role === 'human' && this.weaponMode === 'spears' && (spearCharging || this.spearAimTimer > 0)) {
       this.getCrosshairTarget(_v4);
@@ -9869,6 +11301,108 @@ export class OdmEngine {
               if (activeRightDur > 0) this.rightBladeDurability = Math.max(0, this.rightBladeDurability - 1);
               break;
             }
+          }
+        }
+
+        // Sword attacks vs Armored Sparring Titan:
+        // Intact armor completely BLOCKS blades (0 damage + metallic ricochet clang & sparks)!
+        if (
+          this.sparringActive &&
+          this.sparringMode === 'armored' &&
+          this.sparringState !== 'dead' &&
+          !this.attackHasHitOnce &&
+          (activeLeftDur > 0 || activeRightDur > 0)
+        ) {
+          _v2.set(this.pos.x, this.pos.y + 1.4, this.pos.z);
+          this.sparringArmoredTitan.root.updateMatrixWorld(true);
+          this.sparringArmoredTitan.napeSocket.getWorldPosition(_v3);
+          this.sparringArmoredTitan.headSocket.getWorldPosition(_v4);
+          const dNape = _v2.distanceTo(_v3);
+          const dHead = _v2.distanceTo(_v4);
+          const dBody = Math.hypot(this.sparringPos.x - _v2.x, this.sparringPos.z - _v2.z);
+          if (dNape <= 8.5 || dHead <= 8.5 || (dBody <= 10.5 && _v2.y <= 34.0)) {
+            this.attackHasHitOnce = true;
+            this.attackHitCooldown = 0.36;
+            if (!this.sparringArmorBroken) {
+              this.audio.playArmorDeflect();
+              for (let si = 0; si < 18; si++) {
+                this.spawnSprite(this.sparkSprites, _v2, _worldUp, 18, 12 + Math.random() * 12, 0.72, 0.1, 0.34, 1.0);
+              }
+              this.setHardeningMsg('درع المدرّع يصد السيف تماماً! استخدم رمح الرعد لكسر الدرع أولاً!');
+            } else if (dHead <= 8.5) {
+              this.sparringFaceDamaged = true;
+              this.sparringState = 'iceBroken';
+              this.sparringTimer = 0;
+              this.spawnBloodDrop(_v4, 10, 2.8);
+              this.audio.playDummyHit();
+              this.setHardeningMsg('تم إعماء العملاق المدرّع بعد كسر الدرع!');
+            } else if (dNape <= 9.0) {
+              this.sparringState = 'dead';
+              this.sparringTimer = 0;
+              this.spawnBloodDrop(_v3, 14, 3.8);
+              this.audio.playDummyHit();
+              this.setHardeningMsg('ضربة قاتلة على مؤخرة عنق المدرّع!');
+            }
+          }
+        }
+
+        // Sword attacks vs Armored Grabber Titan (after blowing off face armor with a Thunder Spear!)
+        if (
+          !this.playerGrabbed &&
+          this.grabberIsArmored &&
+          this.grabberArmoredTitan.root.visible &&
+          !this.grabberDecompActive &&
+          !this.attackHasHitOnce &&
+          (activeLeftDur > 0 || activeRightDur > 0)
+        ) {
+          _v2.set(this.pos.x, this.pos.y + 1.4, this.pos.z);
+          this.grabberArmoredTitan.root.updateMatrixWorld(true);
+          this.grabberArmoredTitan.napeSocket.getWorldPosition(_v3);
+          this.grabberArmoredTitan.headSocket.getWorldPosition(_v4);
+          const dNape = _v2.distanceTo(_v3);
+          const dFace = _v2.distanceTo(_v4);
+          const dBody = Math.hypot(this.grabberTitanPos.x - _v2.x, this.grabberTitanPos.z - _v2.z);
+          if (dFace <= 9.0) {
+            this.attackHasHitOnce = true;
+            this.attackHitCooldown = 0.36;
+            if (!this.grabberFaceArmorBroken) {
+              this.audio.playArmorDeflect();
+              for (let si = 0; si < 18; si++) {
+                this.spawnSprite(this.sparkSprites, _v4, _worldUp, 18, 12 + Math.random() * 12, 0.72, 0.1, 0.34, 1.0);
+              }
+              this.setHardeningMsg('درع وجه المدرّع صلب! أطلق رمح الرعد أولاً!');
+            } else {
+              this.grabberFaceDamaged = true;
+              this.grabberFaceRecoveryTimer = this.TITAN_EYE_HEAL_DURATION;
+              this.grabberFaceBloodTimer = 0;
+              this.spawnBloodDrop(_v4, 10, 3.0);
+              this.audio.playDummyHit();
+              this.setHardeningMsg('تم إعماء العملاق المدرّع بضربة سيف في وجهه المكشوف!');
+            }
+          } else if (dNape <= 9.0) {
+            this.attackHasHitOnce = true;
+            this.attackHitCooldown = 0.36;
+            if (!this.grabberNapeArmorBroken) {
+              this.audio.playArmorDeflect();
+              for (let si = 0; si < 18; si++) {
+                this.spawnSprite(this.sparkSprites, _v3, _worldUp, 18, 12 + Math.random() * 12, 0.72, 0.1, 0.34, 1.0);
+              }
+              this.setHardeningMsg('درع العنق يصد السيف! فجّره برمح الرعد أولاً!');
+            } else {
+              this.grabberDecompActive = true;
+              this.grabberDecompAge = 0;
+              this.spawnBloodDrop(_v3, 14, 3.6);
+              this.audio.playDummyHit();
+              this.setHardeningMsg('تم القضاء على العملاق المدرّع!');
+            }
+          } else if (dBody <= 10.5 && _v2.y <= 34.0) {
+            this.attackHasHitOnce = true;
+            this.attackHitCooldown = 0.36;
+            this.audio.playArmorDeflect();
+            for (let si = 0; si < 14; si++) {
+              this.spawnSprite(this.sparkSprites, _v2, _worldUp, 16, 10 + Math.random() * 10, 0.65, 0.1, 0.3, 1.0);
+            }
+            this.setHardeningMsg('درع المدرّع لا يتأثر بالسيوف!');
           }
         }
       }
@@ -10294,6 +11828,40 @@ export class OdmEngine {
     this.updateSprites(this.cyanFlameSprites, dt, 3.4, -1.6, true, 'plasma');
     this.updateShockwaves(dt);
 
+    let steamCarcassActive = this.carcassActive;
+    let steamCarcassPos = this.titanCarcassPos;
+    let steamBoneDecay = this.carcassActive
+      ? this.carcassHoldMode
+        ? THREE.MathUtils.clamp((this.carcassAge - this.CARCASS_HOLD_DURATION) / 20.0, 0, 1)
+        : THREE.MathUtils.clamp((this.carcassAge - 20.0) / 20.0, 0, 1)
+      : 0;
+    let bestCarcassDist = steamCarcassActive ? this.camera.position.distanceTo(steamCarcassPos) : Infinity;
+    for (let i = 0; i < this.archivedCarcasses.length; i++) {
+      const c = this.archivedCarcasses[i];
+      const d = this.camera.position.distanceTo(c.pos);
+      if (d < bestCarcassDist) {
+        bestCarcassDist = d;
+        steamCarcassActive = true;
+        steamCarcassPos = c.pos;
+        steamBoneDecay = c.holdMode
+          ? THREE.MathUtils.clamp((c.age - this.CARCASS_HOLD_DURATION) / 20.0, 0, 1)
+          : THREE.MathUtils.clamp((c.age - 20.0) / 20.0, 0, 1);
+      }
+    }
+    const titanSteam = computeContinuousTitanSteam({
+      role: this.role,
+      titanPhase: this.titanPhase,
+      titanPos: this.pos,
+      titanFaceDamaged: this.titanFaceDamaged,
+      titanFallCrystalState: this.titanFallCrystalState,
+      titanParts: this.titanParts,
+      carcassActive: steamCarcassActive,
+      carcassPos: steamCarcassPos,
+      carcassBoneDecayProg: steamBoneDecay,
+      cameraPos: this.camera.position,
+      mindlessTitans: this.mindlessTitans,
+    });
+
     const curSpeed = this.vel.length();
     this.audio.updateContinuous({
       speed: curSpeed,
@@ -10305,6 +11873,7 @@ export class OdmEngine {
       reelSpeed: curSpeed,
       freeFalling,
       freeFallDive,
+      titanSteam,
     });
   }
 
@@ -10409,7 +11978,7 @@ export class OdmEngine {
       }
       const baseFpFov = THREE.MathUtils.clamp(this.tuning.fov + 8, 62, 100);
       const targetFov = this.isInTitanForm()
-        ? baseFpFov + 2 + (this.titanRoarAbilityTimer > 0 ? 7 : 0) + speedFrac * 10
+        ? baseFpFov + 2 + (this.titanRoarAbilityTimer > 0 ? 7 : 0) + (this.titanAttackAction === 'bullRush' ? 10 : 0) + speedFrac * 10
         : baseFpFov + speedFrac * 16 + (this.megadashTimer > 0 ? 8 : 0) + (this.sliding ? 4 : 0);
       const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.2, dt);
       if (Math.abs(nextFov - this.camera.fov) > 0.02) {
@@ -10468,8 +12037,24 @@ export class OdmEngine {
       _lookTarget.z + Math.cos(this.camYaw) * cosP * followDist
     );
 
-    if (_desiredCamPos.y < 0.7) _desiredCamPos.y = 0.7;
+    // Smooth spring-arm raycast against ground & walls: pulls camera cleanly toward target instead of teleporting!
+    const rx = _desiredCamPos.x - _lookTarget.x;
+    const ry = _desiredCamPos.y - _lookTarget.y;
+    const rz = _desiredCamPos.z - _lookTarget.z;
+    const rayLen = Math.max(0.001, Math.hypot(rx, ry, rz));
+    let hitT = 1.0;
 
+    // Ground plane intersection along look ray (keeps viewing angle natural!)
+    const minGroundY = isTitanCam ? 1.15 : 0.65;
+    if (ry < -0.001 && _lookTarget.y > minGroundY && _desiredCamPos.y < minGroundY) {
+      const tGround = (minGroundY - _lookTarget.y) / ry;
+      if (tGround > 0.04 && tGround < hitT) {
+        hitT = tGround;
+      }
+    }
+
+    // Ray-vs-AABB slab test against relevant walls/buildings/pillars/crystal walls
+    const camPad = isTitanCam ? 1.1 : 0.55;
     for (let i = 0; i < this.world.colliders.length; i++) {
       const col = this.world.colliders[i];
       const isCrystalWall =
@@ -10478,18 +12063,96 @@ export class OdmEngine {
       const isArenaTower = col.id.startsWith('mindless-tower-');
       if (this.role !== 'human' && !isCrystalWall && !isTitanObstacle && !isArenaTower) continue;
       if (this.role === 'human' && isTitanObstacle) continue;
-      if (_desiredCamPos.y > col.height + 1.5) continue;
-      const dx = _desiredCamPos.x - col.x;
-      const dz = _desiredCamPos.z - col.z;
-      const ex = col.halfW + 1.0;
-      const ez = col.halfD + 1.0;
-      if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
-        const penX = ex - Math.abs(dx);
-        const penZ = ez - Math.abs(dz);
-        if (penX < penZ) _desiredCamPos.x = col.x + (dx >= 0 ? ex : -ex);
-        else _desiredCamPos.z = col.z + (dz >= 0 ? ez : -ez);
+
+      const minX = col.x - col.halfW - camPad;
+      const maxX = col.x + col.halfW + camPad;
+      const minY = 0;
+      const maxY = col.height + camPad;
+      const minZ = col.z - col.halfD - camPad;
+      const maxZ = col.z + col.halfD + camPad;
+
+      // Ignore boxes already enclosing the look target so camera never collapses to 0 distance
+      if (
+        _lookTarget.x >= minX &&
+        _lookTarget.x <= maxX &&
+        _lookTarget.y >= minY &&
+        _lookTarget.y <= maxY &&
+        _lookTarget.z >= minZ &&
+        _lookTarget.z <= maxZ
+      ) {
+        continue;
+      }
+
+      let tMin = 0;
+      let tMax = hitT;
+
+      if (Math.abs(rx) < 1e-6) {
+        if (_lookTarget.x < minX || _lookTarget.x > maxX) continue;
+      } else {
+        const invX = 1 / rx;
+        let t1 = (minX - _lookTarget.x) * invX;
+        let t2 = (maxX - _lookTarget.x) * invX;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(ry) < 1e-6) {
+        if (_lookTarget.y < minY || _lookTarget.y > maxY) continue;
+      } else {
+        const invY = 1 / ry;
+        let t1 = (minY - _lookTarget.y) * invY;
+        let t2 = (maxY - _lookTarget.y) * invY;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(rz) < 1e-6) {
+        if (_lookTarget.z < minZ || _lookTarget.z > maxZ) continue;
+      } else {
+        const invZ = 1 / rz;
+        let t1 = (minZ - _lookTarget.z) * invZ;
+        let t2 = (maxZ - _lookTarget.z) * invZ;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (tMin > 0 && tMin < hitT) {
+        hitT = Math.max(0.05, tMin - 0.3 / rayLen);
       }
     }
+
+    const minArmDist = isTitanCam ? 4.5 : 1.4;
+    const clampedArmDist = Math.max(minArmDist, rayLen * hitT);
+    // Pull IN rapidly to prevent wall clipping, ease OUT smoothly when clearing walls/ground
+    if (clampedArmDist < this.camArmDist) {
+      this.camArmDist = THREE.MathUtils.damp(this.camArmDist, clampedArmDist, 28.0, dt);
+    } else {
+      this.camArmDist = THREE.MathUtils.damp(this.camArmDist, clampedArmDist, 8.0, dt);
+    }
+    const finalScale = Math.min(this.camArmDist, clampedArmDist) / rayLen;
+    _desiredCamPos.set(
+      _lookTarget.x + rx * finalScale,
+      Math.max(minGroundY, _lookTarget.y + ry * finalScale),
+      _lookTarget.z + rz * finalScale
+    );
 
     this.camera.position.copy(_desiredCamPos);
     if (this.camShake > 0.005) {
@@ -10502,7 +12165,11 @@ export class OdmEngine {
     this.camera.lookAt(_lookTarget);
 
     // Silky-smooth eye-friendly FOV easing (respects user base FOV setting!)
-    const targetFov = this.tuning.fov + speedFrac * 18 + (this.megadashTimer > 0 ? 6 : 0);
+    const targetFov =
+      this.tuning.fov +
+      speedFrac * 18 +
+      (this.megadashTimer > 0 ? 6 : 0) +
+      (this.titanAttackAction === 'bullRush' ? 11 : 0);
     const fovLambda = targetFov > this.camera.fov ? 5.2 : 3.8;
     const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, fovLambda, dt);
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
@@ -10675,12 +12342,18 @@ export class OdmEngine {
       this.titan.root.visible = true;
       this.titan.root.position.copy(this.titanCarcassPos);
       this.titan.root.rotation.y = this.titanCarcassYaw;
-      const snappedStates: Partial<Record<TitanPartKey, PartState>> | undefined =
-        this.carcassHoldMode && this.carcassArmSnapped && this.carcassHoldSide !== 'none'
-          ? this.carcassHoldSide === 'left'
-            ? { leftLowerArm: 'severed', leftHand: 'severed' }
-            : { rightLowerArm: 'severed', rightHand: 'severed' }
-          : undefined;
+      const mergedStates: Partial<Record<TitanPartKey, PartState>> = { ...this.carcassPartStates };
+      if (this.carcassHoldMode && this.carcassArmSnapped && this.carcassHoldSide !== 'none') {
+        if (this.carcassHoldSide === 'left') {
+          mergedStates.leftLowerArm = 'severed';
+          mergedStates.leftHand = 'severed';
+        } else {
+          mergedStates.rightLowerArm = 'severed';
+          mergedStates.rightHand = 'severed';
+        }
+      }
+      const carcassCrawl = this.shouldCarcassStayCrawling(mergedStates, this.carcassCrawling);
+      this.carcassCrawling = carcassCrawl;
       this.titan.updatePose({
         dt,
         time: this.elapsed,
@@ -10689,49 +12362,56 @@ export class OdmEngine {
         verticalVel: 0,
         formationProgress: 1,
         roarAmount: 0,
-        kneelAmount: this.carcassHoldMode ? 0 : 1,
-        standHold: this.carcassHoldMode && !this.carcassArmSnapped,
-        eyesClosedOverride: this.carcassHoldMode,
+        kneelAmount: carcassCrawl || this.carcassHoldMode || this.titanType === 'armored' ? 0 : 1,
+        standHold:
+          !carcassCrawl &&
+          ((this.carcassHoldMode && !this.carcassArmSnapped) ||
+            (this.titanType === 'armored' && !this.titanCarcassExploded)),
+        eyesClosedOverride: this.carcassHoldMode || this.titanType === 'armored',
         faceDamaged: this.titanFaceDamaged,
         napeCutAmount: this.carcassNapeCut,
         decomposeProgress: decompProg,
         boneDecayProgress: boneDecayProg,
         exploded: this.titanCarcassExploded,
         legBuckle: this.titanLegBuckle,
+        crawling: carcassCrawl,
+        crawlArms: this.carcassCrawlArms,
+        rearLegArmorBroken: this.titanType === 'armored' ? this.carcassRearLegArmorBroken : false,
+        rearLegArmorRegen: this.titanType === 'armored' ? this.carcassRearLegArmorRegen : 0,
         holdingSide: this.carcassHoldMode && !this.carcassArmSnapped ? this.carcassHoldSide : 'none',
         holdGripActive: this.carcassHoldMode && !this.carcassArmSnapped && this.carcassHoldSide !== 'none',
-        titanPartStates: snappedStates,
+        titanPartStates: Object.keys(mergedStates).length > 0 ? mergedStates : undefined,
       });
       this.titan.root.updateMatrixWorld(true);
       this.titan.napeSocket.getWorldPosition(this._titanNapePos);
       this.titan.chestSocket.getWorldPosition(this._titanChestPos);
       this.titan.headSocket.getWorldPosition(this._titanHeadPos);
 
-      // Towering billowing white steam covering the Titan carcass
+      // Towering billowing white steam while flesh burns — fades sharply once only bones remain!
       const decayStarted = !this.carcassHoldMode || this.carcassAge >= this.CARCASS_HOLD_DECAY_START;
       const isStage2 = this.carcassHoldMode ? this.carcassAge >= this.CARCASS_HOLD_DURATION : this.carcassAge >= 20.0;
       const intensity = !decayStarted
-        ? 0.42
+        ? 0.4
         : isStage2
-          ? THREE.MathUtils.clamp(1 - boneDecayProg * 0.8, 0.18, 0.78)
-          : 0.96;
-      const steamRate = !decayStarted ? 10 : isStage2 ? 22 : 42;
-      const spawnCount = Math.floor(dt * steamRate) + (Math.random() < (dt * steamRate) % 1 ? 1 : 0);
+          ? THREE.MathUtils.clamp((1 - boneDecayProg * 1.65) * 0.14, 0, 0.14)
+          : 0.92;
+      const steamRate = !decayStarted ? 10 : isStage2 ? Math.round(9 * Math.max(0, 1 - boneDecayProg * 1.5)) : 40;
+      const spawnCount = steamRate > 0 ? Math.floor(dt * steamRate) + (Math.random() < (dt * steamRate) % 1 ? 1 : 0) : 0;
       for (let i = 0; i < Math.min(spawnCount, 6); i++) {
-        this.pickTitanBodySteamPos(this._steamEmitPos, isStage2 ? 2.4 : 3.2);
+        this.pickTitanBodySteamPos(this._steamEmitPos, isStage2 ? 2.0 : 3.2);
         this.spawnSprite(
           this.titanSteamSprites,
           this._steamEmitPos,
           _worldUp,
-          isStage2 ? 3.2 : 4.6,
-          6.8 + Math.random() * 8.5,
-          isStage2 ? 2.6 : 4.0,
-          isStage2 ? 14.0 : 20.5,
-          isStage2 ? 3.1 : 4.0,
-          (isStage2 ? 0.48 : 0.72) * intensity
+          isStage2 ? 2.6 : 4.6,
+          isStage2 ? 3.8 + Math.random() * 4.5 : 6.8 + Math.random() * 8.5,
+          isStage2 ? 2.0 : 4.0,
+          isStage2 ? 9.0 : 20.5,
+          isStage2 ? 2.2 : 4.0,
+          (isStage2 ? 0.28 : 0.72) * intensity
         );
       }
-      if (decayStarted && Math.random() < dt * (isStage2 ? 9 : 14)) {
+      if (decayStarted && (!isStage2 || boneDecayProg < 0.78) && Math.random() < dt * (isStage2 ? 6 * (1 - boneDecayProg) : 14)) {
         this.pickTitanBodySteamPos(this._steamEmitPos, 3.0);
         this.spawnSprite(
           this.dustSprites,
@@ -10742,7 +12422,7 @@ export class OdmEngine {
           2.2,
           8.5,
           2.0,
-          isStage2 ? 0.36 : 0.28
+          isStage2 ? 0.24 * (1 - boneDecayProg) : 0.28
         );
       }
 
@@ -10751,12 +12431,19 @@ export class OdmEngine {
         this.carcassActive = false;
         this.carcassHoldMode = false;
         this.carcassHoldSide = 'none';
+        this.carcassPartStates = {};
         this.titan.root.visible = false;
       }
     }
 
-    // Always update the live Target Scout NPC in Shifter mode
+    // Update any previous Titan carcasses left behind when transforming again!
+    if (this.archivedCarcasses.length > 0) {
+      this.updateArchivedCarcasses(dt);
+    }
+
+    // Always update the live Target Scout NPC and Sparring Test Titan in Shifter mode
     this.updateTargetScout(dt);
+    this.updateSparringTitan(dt);
 
     const phase = this.titanPhase;
     if (phase === 'human') {
@@ -11105,6 +12792,9 @@ export class OdmEngine {
         this.roarWaveTimer = 0.42;
         this.spawnShockwave(this._titanMouthPos, this._arcStart, 2.2, 42.0, 0.85, '#f8fafc', true);
       }
+      if (this.titanType === 'armored' && roarAmt > 0.2) {
+        this.emitArmoredMouthCornerSmoke(dt);
+      }
       this.titanSteamTimer -= dt;
       if (this.titanSteamTimer <= 0 && roarAmt > 0.25) {
         this.titanSteamTimer = 0.045;
@@ -11157,11 +12847,12 @@ export class OdmEngine {
           tRegens[k] = 0;
           continue;
         }
+        const partRegenDur = this.getTitanPartRegenDuration();
         const next = (this.titanRegenTimers[k] ?? 0) + dt;
         this.titanRegenTimers[k] = next;
-        const prog = THREE.MathUtils.clamp(next / this.TITAN_REGEN_DURATION, 0, 1);
+        const prog = THREE.MathUtils.clamp(next / partRegenDur, 0, 1);
         tRegens[k] = prog;
-        if (next >= this.TITAN_REGEN_DURATION) {
+        if (next >= partRegenDur) {
           this.titanParts[k].hp = this.titanParts[k].maxHp;
           this.titanParts[k].state = 'ok';
           delete this.titanRegenTimers[k];
@@ -11184,10 +12875,16 @@ export class OdmEngine {
       const caps = this.getTitanCombatCaps();
       const inInside = this.camViewMode === 'inside';
       const inFirst = this.camViewMode === 'first';
-      // Update hold-F X-block (COMBAT MODE ONLY — disabled in Grab mode and Female prototype!)
+      // Update hold-F X-block (COMBAT MODE ONLY — disabled in Grab mode and during C specials)
+      const busyInSpecial =
+        this.titanAttackAction === 'highKick' ||
+        this.titanAttackAction === 'legCaught' ||
+        this.titanAttackAction === 'bullRush' ||
+        this.titanAttackAction === 'tackleMount' ||
+        this.titanAttackAction === 'shovedOff';
       this.titanBlocking =
-        this.titanType === 'attack' &&
         this.titanCombatMode === 'combat' &&
+        !busyInSpecial &&
         Boolean(this.keys['KeyF']) &&
         caps.canBlock &&
         this.titanTripTimer <= 0 &&
@@ -11223,6 +12920,9 @@ export class OdmEngine {
               if (handDist <= 6.2 || fwdDot > 0.38) {
                 this.targetState = 'grabbed';
                 this.targetHeldSide = side;
+                for (let i = 0; i < this.archivedCarcasses.length; i++) {
+                  this.archivedCarcasses[i].holdsTarget = false;
+                }
                 this.targetVel.set(0, 0, 0);
                 this.titanAttackFxFired = true;
                 this.audio.playTitanFootstep(0.65);
@@ -11238,12 +12938,14 @@ export class OdmEngine {
               this.titanAttackAction === 'kickL'
                 ? this.titan.leftFootSocket
                 : this.titan.rightFootSocket;
+            this.titan.root.updateMatrixWorld(true);
             fSock.getWorldPosition(this._titanFootPos);
+            const hardBoostReg = this.titanHardened ? 1.35 : 1.0;
+            this.spawnKickImpactBurst(this._titanFootPos, this._arcStart, 0.85 * hardBoostReg, this.titanHardened);
             this._titanFootPos.y = Math.max(0.25, this._titanFootPos.y * 0.45);
             this.spawnKickRockBurst(this._titanFootPos, this._arcStart);
-            this.spawnShockwave(this._titanFootPos, this._arcStart, 2.2, 20.0, 0.55, '#e6d5bc', true);
-            this.audio.playTitanFootstep(1.8);
-            this.camShake = Math.max(this.camShake, 0.95);
+            this.audio.playTitanFootstep(1.85);
+            this.camShake = Math.max(this.camShake, 1.05 * hardBoostReg);
             // Heavy kick impact launches Target Scout flying AND blasts lower legs off Mindless Titans!
             if (this.targetState === 'idle') {
               const dist = this.targetPos.distanceTo(this._titanFootPos);
@@ -11286,8 +12988,8 @@ export class OdmEngine {
                 ? this.titan.rightHandSocket
                 : this.titan.leftHandSocket;
             hSock.getWorldPosition(this._arcEnd);
-            // Hardening (T) DOUBLES punch power, knockback & shockwave impact!
-            const punchMult = this.titanHardened ? 2.0 : 1.0;
+            // Hardening (T) DOUBLES punch power, Armored Titan naturally hits heavier (1.55x)!
+            const punchMult = (this.titanHardened ? 2.0 : 1.0) * (this.titanType === 'armored' ? 1.55 : 1.0);
             this.spawnShockwave(
               this._arcEnd,
               this._arcStart,
@@ -11358,29 +13060,576 @@ export class OdmEngine {
               this.camShake = Math.max(this.camShake, 0.58);
               this.pushHud();
             }
-          } else if ((this.titanAttackAction === 'eatL' || this.titanAttackAction === 'eatR') && atkProg >= 0.46) {
+          } else if ((this.titanAttackAction === 'eatL' || this.titanAttackAction === 'eatR') && atkProg >= 0.44) {
             this.titanAttackFxFired = true;
             if (this.targetState === 'grabbed') {
               this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
-              for (let k = 0; k < 22; k++) {
-                this.spawnBloodDrop(this._titanMouthPos, 6.0, 3.0);
+              for (let k = 0; k < 28; k++) {
+                this.spawnBloodDrop(this._titanMouthPos, 7.5, 3.6);
               }
-              for (let k = 0; k < 10; k++) {
-                this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 4.0, 6.0, 2.0, 9.0, 1.8, 0.65);
+              for (let k = 0; k < 14; k++) {
+                this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 5.0, 7.5, 2.4, 11.0, 2.0, 0.72);
               }
               this.targetState = 'eaten';
               this.targetHeldSide = 'none';
               this.targetRespawnTimer = 4.0;
               this.targetScout.root.visible = false;
-              this.audio.playFleshBite();
-              this.camShake = Math.max(this.camShake, 0.65);
+              this.audio.playTitanEatBite();
+              this.camShake = Math.max(this.camShake, 0.85);
               this.pushHud();
+            }
+          } else if (this.titanAttackAction === 'highKick' && atkProg >= 0.62) {
+            this.titanAttackFxFired = true;
+            this.titan.root.updateMatrixWorld(true);
+            this.titan.rightFootSocket.getWorldPosition(this._titanFootPos);
+            const hardBoost = this.titanHardened ? 1.45 : 1.0;
+            this.spawnKickImpactBurst(this._titanFootPos, this._arcStart, 1.35 * hardBoost, this.titanHardened);
+            this.audio.playTitanFootstep(2.15);
+            this.camShake = Math.max(this.camShake, 1.38 * hardBoost);
+
+            // Check Sparring Test Titan first
+            if (this.sparringActive && this.sparringState === 'idle') {
+              const dSp = Math.hypot(this.sparringPos.x - this._titanFootPos.x, this.sparringPos.z - this._titanFootPos.z);
+              if (dSp <= 26.0) {
+                if (this.sparringMode === 'armored' && !this.sparringArmorBroken) {
+                  // FIRST Female Roundhouse Kick vs Armored Titan breaks ONLY his armor shell — must hit head a 2nd time!
+                  this.sparringArmorBroken = true;
+                  this.sparringState = 'iceBroken';
+                  this.sparringTimer = 0;
+                  this.sparringArmoredTitan.root.updateMatrixWorld(true);
+                  this.sparringArmoredTitan.chestSocket.getWorldPosition(_v1);
+                  this.audio.playArmorShatter(1.45);
+                  this.spawnShockwave(_v1, this._arcStart, 4.0, 46.0, 0.72, '#e7d7be', true);
+                  this.spawnArmorShardBurst(_v1, 24, 24.0);
+                  this.setHardeningMsg('انكسر درع المدرّع فقط! اركل رأسه مرة ثانية للقضاء عليه!');
+                } else if (this.sparringMode === 'blocking') {
+                  if (this.titanHardened) {
+                    // Hardened (T) High Kick PIERCES F-guard, tears off BOTH lower arms & EXPLODES head!
+                    this.sparringMode = 'normal';
+                    this.sparringPartStates.leftLowerArm = 'severed';
+                    this.sparringPartStates.leftHand = 'severed';
+                    this.sparringPartStates.rightLowerArm = 'severed';
+                    this.sparringPartStates.rightHand = 'severed';
+                    this.sparringPartStates.head = 'severed';
+                    this.sparringState = 'dead';
+                    this.sparringTimer = 0;
+                    this.sparringDecomp = 0;
+                    this.sparringTitan.root.updateMatrixWorld(true);
+                    this.sparringTitan.headSocket.getWorldPosition(_v1);
+                    this.audio.playCrystalShatter(1.4);
+                    this.spawnShockwave(_v1, this._arcStart, 3.5, 42.0, 0.7, '#7dd3fc', true);
+                    for (let k = 0; k < 22; k++) {
+                      this.spawnDiamondShatterChunk(_v1, this._arcStart, 1.25);
+                    }
+                    for (let b = 0; b < 30; b++) this.spawnBloodDrop(_v1, 12, 4.5);
+                    for (let s = 0; s < 14; s++) {
+                      this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 14, 10 + Math.random() * 10, 3.0, 16, 2.2, 0.8);
+                    }
+                    this.playActiveTitanRoar(0.8);
+                    this.setHardeningMsg('اخترقت الركلة المتصلّبة درع F ومزّقت الساعدين وفجّرت الرأس!');
+                  } else {
+                    // Unhardened High Kick gets caught on F-guard -> spun around -> thrown far away!
+                    this.sparringState = 'catchingLeg';
+                    this.sparringTimer = 0;
+                    this.titanAttackAction = 'legCaught';
+                    this.titanAttackTimer = 0;
+                    this.titanAttackDur = 2.05;
+                    this.titanLegCatchCenter.copy(this.sparringPos);
+                    this.titanLegCatchStartYaw = Math.atan2(
+                      this.pos.x - this.sparringPos.x,
+                      this.pos.z - this.sparringPos.z
+                    );
+                    this.titanLegCatchThrown = false;
+                    this.setHardeningMsg('أمسك العملاق رجلك وبدأ بتدويرك!');
+                  }
+                } else {
+                  // Unblocked One-Shot Kill (OR 2nd kick after breaking Armored Titan's shell!) — EXPLODES THE HEAD!
+                  this.sparringPartStates.head = 'severed';
+                  this.sparringState = 'dead';
+                  this.sparringTimer = 0;
+                  this.sparringDecomp = 0;
+                  const sRig = this.sparringMode === 'armored' ? this.sparringArmoredTitan : this.sparringTitan;
+                  sRig.root.updateMatrixWorld(true);
+                  sRig.headSocket.getWorldPosition(_v1);
+                  this.spawnShockwave(_v1, this._arcStart, 3.0, 38.0, 0.65, '#f8fafc', true);
+                  for (let b = 0; b < 32; b++) this.spawnBloodDrop(_v1, 12, 4.6);
+                  for (let s = 0; s < 14; s++) {
+                    this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 12, 10 + Math.random() * 10, 3.2, 17, 2.4, 0.8);
+                  }
+                  this.playActiveTitanRoar(0.7);
+                  this.setHardeningMsg('ضربة قاضية OneShot: انفجر رأس العملاق!');
+                }
+              }
+            }
+
+            // One-Shot Kill against any unguarded Mindless Titan in range!
+            for (let mi = 0; mi < this.mindlessTitans.length; mi++) {
+              const mt = this.mindlessTitans[mi];
+              if (mt.aiState === 'dying' || mt.aiState === 'dead') continue;
+              const d = Math.hypot(mt.pos.x - this._titanFootPos.x, mt.pos.z - this._titanFootPos.z);
+              if (d <= 32.0 + mt.scale * 3.5) {
+                mt.vel.x += this._arcStart.x * 42.0 * hardBoost;
+                mt.vel.z += this._arcStart.z * 42.0 * hardBoost;
+                mt.vel.y = Math.max(mt.vel.y, 24.0);
+                this.killMindlessTitan(mt, true);
+              }
             }
           }
         }
+
+        // Continuous per-frame C-special behaviors
+        if (this.titanAttackAction === 'legCaught') {
+          const spinT = Math.min(1, this.titanAttackTimer / 1.55);
+          const ang = this.titanLegCatchStartYaw + spinT * Math.PI * 5.2;
+          const rad = 11.5;
+          if (!this.titanLegCatchThrown) {
+            this.pos.x = this.titanLegCatchCenter.x + Math.sin(ang) * rad;
+            this.pos.z = this.titanLegCatchCenter.z + Math.cos(ang) * rad;
+            this.pos.y = 2.5 + Math.sin(spinT * Math.PI) * 5.5;
+            this.playerYaw = ang + Math.PI * 0.5;
+            this.vel.set(0, 0, 0);
+            this.camShake = Math.max(this.camShake, 0.45);
+            if (this.titanAttackTimer >= 1.55) {
+              this.titanLegCatchThrown = true;
+              const outX = Math.sin(ang);
+              const outZ = Math.cos(ang);
+              this.vel.set(outX * 82.0, 26.0, outZ * 82.0);
+              this.grounded = false;
+              this.audio.playTitanFootstep(1.9);
+              this.camShake = Math.max(this.camShake, 1.1);
+              this.setHardeningMsg('تم قذفك بعيداً!');
+            }
+          }
+        } else if (this.titanAttackAction === 'bullRush') {
+          this.titanBullRushTimer = Math.max(0, this.titanBullRushTimer - dt);
+          // Smooth steering via camera yaw + A/D direct turn keys during Bull Rush
+          let curYaw = Math.atan2(-this.titanBullRushDir.x, -this.titanBullRushDir.z);
+          let targetYaw = this.camYaw;
+          let yawDiff = targetYaw - curYaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          curYaw += THREE.MathUtils.clamp(yawDiff, -3.2 * dt, 3.2 * dt);
+          const keyTurn = (this.keys['KeyA'] ? 1 : 0) - (this.keys['KeyD'] ? 1 : 0);
+          curYaw += keyTurn * 2.4 * dt;
+          this.titanBullRushDir.set(-Math.sin(curYaw), 0, -Math.cos(curYaw)).normalize();
+          const rushSpeed = 48.0;
+          this.pos.x += this.titanBullRushDir.x * rushSpeed * dt;
+          this.pos.z += this.titanBullRushDir.z * rushSpeed * dt;
+          this.playerYaw = curYaw;
+          this.camShake = Math.max(this.camShake, 0.36);
+
+          // Intense high-speed Attack Titan freight-train charge VFX:
+          // billowing dirt wake, flying ground rocks, forward shock cones, horizontal steam jets & T plasma arcs!
+          this.titanBullRushTrailTimer -= dt;
+          if (this.titanBullRushTrailTimer <= 0) {
+            this.titanBullRushTrailTimer = 0.028;
+            const sideX = Math.cos(curYaw);
+            const sideZ = -Math.sin(curYaw);
+            const rearX = -this.titanBullRushDir.x;
+            const rearZ = -this.titanBullRushDir.z;
+            for (const side of [-1, 1]) {
+              // Heavy low billowing ground dust wake churning outward
+              _v2.set(
+                this.pos.x + sideX * side * (4.6 + Math.random() * 2.4) + rearX * (2.5 + Math.random() * 2.0),
+                0.7 + Math.random() * 1.4,
+                this.pos.z + sideZ * side * (4.6 + Math.random() * 2.4) + rearZ * (2.5 + Math.random() * 2.0)
+              );
+              _v3.set(rearX * 0.72 + sideX * side * 0.5, 0.36, rearZ * 0.72 + sideZ * side * 0.5).normalize();
+              this.spawnSprite(this.dustSprites, _v2, _v3, 22, 11 + Math.random() * 8, 4.2, 15.5, 1.05, 0.62);
+
+              // Thick roaring steam & wind streaks tearing backward off shoulders & back
+              _v2.set(
+                this.pos.x + sideX * side * (6.2 + Math.random() * 1.6) + rearX * 4.2,
+                16.0 + Math.random() * 15.0,
+                this.pos.z + sideZ * side * (6.2 + Math.random() * 1.6) + rearZ * 4.2
+              );
+              _v3.set(rearX, 0.08, rearZ).normalize();
+              this.spawnSprite(this.titanSteamSprites, _v2, _v3, 38, 22 + Math.random() * 12, 3.2, 14.5, 0.65, 0.55);
+
+              // If hardened (T), crackle icy-blue diamond sparks off fists/forearms!
+              if (this.titanHardened) {
+                this.spawnSprite(this.blueSparkSprites, _v2, _v3, 34, 16 + Math.random() * 10, 1.2, 0.35, 0.42, 1.0);
+              }
+            }
+            if (this.titanHardened && Math.random() < 0.65) {
+              this.titan.root.updateMatrixWorld(true);
+              this.titan.rightHandSocket.getWorldPosition(this._arcStart);
+              this._arcEnd.set(
+                this._arcStart.x + rearX * (5.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 4.0,
+                this._arcStart.y + (Math.random() - 0.5) * 4.0,
+                this._arcStart.z + rearZ * (5.5 + Math.random() * 6.5) + (Math.random() - 0.5) * 4.0
+              );
+              this.lightning.spawnArc(this._arcStart, this._arcEnd, { width: 0.14, jitter: 0.55, life: 0.09, colorGlow: '#bae6fd' });
+            }
+          }
+          this.titanBullRushStepTimer -= dt;
+          if (this.titanBullRushStepTimer <= 0) {
+            this.titanBullRushStepTimer = 0.13;
+            // Ground impact footstep ring + dirt/rock spray kicked backward
+            _v2.set(this.pos.x - this.titanBullRushDir.x * 2.5, 0.18, this.pos.z - this.titanBullRushDir.z * 2.5);
+            this.spawnShockwave(
+              _v2,
+              _worldUp,
+              3.4,
+              30.0,
+              0.46,
+              this.titanHardened ? '#7dd3fc' : '#e7d7be'
+            );
+            this.spawnKickRockBurst(_v2, _v3.set(-this.titanBullRushDir.x, 0.18, -this.titanBullRushDir.z).normalize());
+            // Forward-facing sonic air-pressure cone ring peeling off shoulders/chest!
+            _v2.set(
+              this.pos.x + this.titanBullRushDir.x * 6.5,
+              18.5,
+              this.pos.z + this.titanBullRushDir.z * 6.5
+            );
+            this.spawnShockwave(
+              _v2,
+              this.titanBullRushDir,
+              4.2,
+              34.0,
+              0.38,
+              this.titanHardened ? '#bae6fd' : '#f8fafc',
+              false
+            );
+            this.audio.playTitanFootstep(1.25);
+          }
+
+          // Check contact with Sparring Titan
+          let caught = false;
+          if (this.sparringActive && this.sparringState === 'idle') {
+            const dSp = Math.hypot(this.sparringPos.x - this.pos.x, this.sparringPos.z - this.pos.z);
+            if (dSp <= 17.0) {
+              caught = true;
+              this.titanTackleVictimType = 'sparring';
+              this.titanTacklePos.copy(this.sparringPos);
+              this.sparringState = 'pinned';
+              this.sparringTimer = 0;
+              this.sparringYaw = this.playerYaw + Math.PI;
+            }
+          }
+          // Check contact with any alive Mindless Titan
+          if (!caught) {
+            for (let mi = 0; mi < this.mindlessTitans.length; mi++) {
+              const mt = this.mindlessTitans[mi];
+              if (mt.aiState === 'dying' || mt.aiState === 'dead') continue;
+              const d = Math.hypot(mt.pos.x - this.pos.x, mt.pos.z - this.pos.z);
+              if (d <= 14.5 + mt.scale * 2.5) {
+                caught = true;
+                this.titanTackleVictimType = 'mindless';
+                this.titanTackleMindlessId = mt.id;
+                this.titanTacklePos.copy(mt.pos);
+                mt.aiState = 'stunned';
+                mt.stunTimer = 4.0;
+                break;
+              }
+            }
+          }
+          if (caught) {
+            this.titanAttackAction = 'tackleMount';
+            this.titanAttackTimer = 0;
+            this.titanAttackDur = 3.1;
+            this.titanTacklePunch1Fired = false;
+            this.titanTacklePunch2Fired = false;
+            this.titanTackleSlamFired = false;
+            this.pos.set(this.titanTacklePos.x, 0, this.titanTacklePos.z);
+            this.vel.set(0, 0, 0);
+            this.audio.playTitanFootstep(2.0);
+            this.spawnShockwave(this.titanTacklePos, _worldUp, 4.5, 42.0, 0.62, this.titanHardened ? '#7dd3fc' : '#e7d7be');
+            this.spawnTitanDebrisBurst(this.titanTacklePos, 18, 0.95);
+            for (let k = 0; k < 14; k++) {
+              this.spawnSprite(this.dustSprites, this.titanTacklePos, _worldUp, 20, 8 + Math.random() * 8, 4.0, 14.0, 1.15, 0.65);
+            }
+            this.camShake = Math.max(this.camShake, 1.25);
+          } else if (this.titanBullRushTimer <= 0) {
+            this.titanAttackAction = 'none';
+            this.titanAttackTimer = 0;
+            this.vel.set(0, 0, 0);
+          }
+        } else if (this.titanAttackAction === 'tackleMount') {
+          this.pos.set(this.titanTacklePos.x, 0, this.titanTacklePos.z);
+          this.vel.set(0, 0, 0);
+          if (!this.titanTacklePunch1Fired && atkProg >= 0.18) {
+            this.titanTacklePunch1Fired = true;
+            this.titan.rightHandSocket.getWorldPosition(_v1);
+            this.audio.playTitanFootstep(1.5);
+            this.spawnShockwave(_v1, _worldUp, 1.8, 18.0, 0.42, '#f8fafc');
+            this.spawnBloodDrop(_v1, 7, 2.5);
+            this.camShake = Math.max(this.camShake, 0.78);
+          }
+          if (!this.titanTacklePunch2Fired && atkProg >= 0.45) {
+            this.titanTacklePunch2Fired = true;
+            this.titan.leftHandSocket.getWorldPosition(_v1);
+            this.audio.playTitanFootstep(1.65);
+            this.spawnShockwave(_v1, _worldUp, 2.0, 20.0, 0.45, '#f8fafc');
+            this.spawnBloodDrop(_v1, 8, 2.8);
+            this.camShake = Math.max(this.camShake, 0.88);
+          }
+          if (!this.titanTackleSlamFired && atkProg >= 0.78) {
+            this.titanTackleSlamFired = true;
+            _v1.set(this.titanTacklePos.x, 2.2, this.titanTacklePos.z);
+            this.audio.playTitanFootstep(2.2);
+            this.spawnShockwave(
+              _v1,
+              _worldUp,
+              4.0,
+              38.0,
+              0.72,
+              this.titanHardened ? '#7dd3fc' : '#fef08a'
+            );
+            this.camShake = Math.max(this.camShake, this.titanHardened ? 1.7 : 1.35);
+            if (this.titanTackleVictimType === 'sparring') {
+              if (this.sparringMode === 'iceFace') {
+                this.shatterSparringIceMask();
+                this.sparringMode = 'normal';
+              }
+              if (this.titanHardened) {
+                // Hardened (T) Slamdown: shatters face & exposes hanging tongue!
+                this.sparringFaceDamaged = true;
+                this.spawnBloodDrop(_v1, 20, 4.2);
+                for (let s = 0; s < 10; s++) {
+                  this.spawnSprite(this.titanSteamSprites, _v1, _worldUp, 12, 8 + Math.random() * 8, 2.6, 14, 2.0, 0.7);
+                }
+                for (let k = 0; k < 14; k++) {
+                  this.spawnSprite(this.blueSparkSprites, _v1, _worldUp, 24, 10 + Math.random() * 12, 0.9, 0.2, 0.55, 1.0);
+                }
+                this.setHardeningMsg('Slamdown متصلّب (T): انفجر الوجه وظهر اللسان!');
+              } else {
+                // Normal Slamdown: heavy damage WITHOUT ruining face or showing tongue!
+                this.sparringFaceDamaged = false;
+                this.spawnBloodDrop(_v1, 7, 2.4);
+                this.setHardeningMsg('Slamdown عادي: ضرر قوي بدون تفجير الوجه!');
+              }
+              this.sparringState = 'shoving';
+              this.sparringTimer = 0;
+            } else if (this.titanTackleVictimType === 'mindless' && this.titanTackleMindlessId !== null) {
+              const mt = this.mindlessTitans.find((m) => m.id === this.titanTackleMindlessId);
+              if (mt && mt.aiState !== 'dead') {
+                this.spawnBloodDrop(_v1, this.titanHardened ? 20 : 8, 3.2);
+              }
+            }
+          }
+          if (atkProg >= 0.9) {
+            // Immediately shoved off with both hands after Slamdown!
+            const backX = Math.sin(this.playerYaw);
+            const backZ = Math.cos(this.playerYaw);
+            this.titanAttackAction = 'shovedOff';
+            this.titanAttackTimer = 0;
+            this.titanAttackDur = 0.78;
+            this.vel.set(backX * 36.0, 11.5, backZ * 36.0);
+            this.grounded = false;
+            this.audio.playTitanSteamBurst();
+            _v1.set(this.titanTacklePos.x, 8.5, this.titanTacklePos.z);
+            this.spawnShockwave(_v1, _worldUp, 3.0, 32.0, 0.52, '#f8fafc', true);
+            for (let s = 0; s < 10; s++) {
+              this.spawnSprite(
+                this.titanSteamSprites,
+                _v1,
+                _v3.set(backX, 0.55, backZ).normalize(),
+                18,
+                10 + Math.random() * 8,
+                2.8,
+                12.0,
+                0.7,
+                0.48
+              );
+            }
+            if (this.titanTackleVictimType === 'mindless' && this.titanTackleMindlessId !== null) {
+              const mt = this.mindlessTitans.find((m) => m.id === this.titanTackleMindlessId);
+              if (mt && mt.aiState !== 'dead') {
+                if (this.titanHardened) {
+                  this.killMindlessTitan(mt, true);
+                } else {
+                  mt.aiState = 'stunned';
+                  mt.stunTimer = 3.2;
+                }
+              }
+            }
+            this.titanTackleVictimType = 'none';
+            this.titanTackleMindlessId = null;
+          }
+        } else if (this.titanAttackAction === 'armoredCharge') {
+          this.armoredChargeTimer = Math.max(0, this.armoredChargeTimer - dt);
+          let curYaw = Math.atan2(-this.armoredChargeDir.x, -this.armoredChargeDir.z);
+          const keyTurn = (this.keys['KeyA'] ? 1 : 0) - (this.keys['KeyD'] ? 1 : 0);
+          curYaw += keyTurn * 1.9 * dt;
+          this.armoredChargeDir.set(-Math.sin(curYaw), 0, -Math.cos(curYaw)).normalize();
+          const chargeSpeed = 48.0;
+          this.pos.x += this.armoredChargeDir.x * chargeSpeed * dt;
+          this.pos.z += this.armoredChargeDir.z * chargeSpeed * dt;
+          this.playerYaw = curYaw;
+          this.camShake = Math.max(this.camShake, 0.56);
+
+          this.armoredChargeTrailTimer -= dt;
+          if (this.armoredChargeTrailTimer <= 0) {
+            this.armoredChargeTrailTimer = 0.025;
+            const sideX = Math.cos(curYaw);
+            const sideZ = -Math.sin(curYaw);
+            const rearX = -this.armoredChargeDir.x;
+            const rearZ = -this.armoredChargeDir.z;
+            this.titan.root.updateMatrixWorld(true);
+            this.titan.rightHandSocket.getWorldPosition(_v2);
+            this.spawnSprite(this.titanSteamSprites, _v2, _v3.set(rearX, 0.2, rearZ).normalize(), 38, 18, 2.8, 11.5, 0.65, 0.58);
+            this.titan.leftHandSocket.getWorldPosition(_v2);
+            this.spawnSprite(this.titanSteamSprites, _v2, _v3.set(rearX, 0.12, rearZ).normalize(), 34, 16, 2.4, 9.5, 0.55, 0.48);
+            for (const s of [-1, 1]) {
+              _v2.set(this.pos.x + sideX * s * 5.8 + rearX * 3.5, 0.9, this.pos.z + sideZ * s * 5.8 + rearZ * 3.5);
+              this.spawnSprite(this.dustSprites, _v2, _worldUp, 22, 12 + Math.random() * 8, 5.2, 18.0, 1.15, 0.68);
+              _v2.set(this.pos.x + sideX * s * 7.8 + rearX * 4.0, 21.0, this.pos.z + sideZ * s * 7.8 + rearZ * 4.0);
+              this.spawnSprite(this.titanSteamSprites, _v2, _v3.set(rearX, 0.12, rearZ).normalize(), 40, 24, 3.4, 15.0, 0.78, 0.62);
+            }
+          }
+          this.armoredChargeStepTimer -= dt;
+          if (this.armoredChargeStepTimer <= 0) {
+            this.armoredChargeStepTimer = 0.145;
+            _v2.set(this.pos.x, 0.2, this.pos.z);
+            this.spawnShockwave(_v2, _worldUp, 4.0, 38.0, 0.52, '#e7d7be');
+            this.spawnKickRockBurst(_v2, _v3.set(-this.armoredChargeDir.x, 0.26, -this.armoredChargeDir.z).normalize());
+            this.audio.playTitanFootstep(1.85);
+          }
+
+          // Breach straight through the breakable masonry wall (yaw-independent)!
+          if (this.armoredWallIntact) {
+            const dx = this.pos.x - this.armoredWallPos.x;
+            const dz = this.pos.z - this.armoredWallPos.z;
+            const wYaw = this.armoredWallGroup.rotation.y;
+            const cosW = Math.cos(wYaw);
+            const sinW = Math.sin(wYaw);
+            const localX = dx * cosW - dz * sinW;
+            const localZ = dx * sinW + dz * cosW;
+            if (Math.abs(localX) <= this.armoredWallHalfW * 0.9 && Math.abs(localZ) <= 16.0) {
+              this.shatterBreakableArmoredWall(this.armoredChargeDir);
+            }
+          }
+          // Armored Charge (Z): kills Mindless/Abnormal Titans, knocks them ONTO THEIR BACK & explodes their head!
+          for (let mi = 0; mi < this.mindlessTitans.length; mi++) {
+            const mt = this.mindlessTitans[mi];
+            if (mt.aiState === 'dying' || mt.aiState === 'dead') continue;
+            const d = Math.hypot(mt.pos.x - this.pos.x, mt.pos.z - this.pos.z);
+            if (d <= 18.0 + mt.scale * 2.5) {
+              mt.vel.x += this.armoredChargeDir.x * 52.0;
+              mt.vel.z += this.armoredChargeDir.z * 52.0;
+              mt.vel.y = Math.max(mt.vel.y, 24.0);
+              mt.isFalling = true;
+              mt.fallOnBack = true;
+              this.killMindlessTitan(mt, true);
+              this.spawnArmorShardBurst(mt.pos, 8, 16.0);
+            }
+          }
+          if (this.sparringActive && this.sparringState === 'idle') {
+            const dSp = Math.hypot(this.sparringPos.x - this.pos.x, this.sparringPos.z - this.pos.z);
+            if (dSp <= 17.5) {
+              this.sparringState = 'iceBroken';
+              this.sparringTimer = 0;
+              this.spawnShockwave(this.sparringPos, _worldUp, 4.0, 38.0, 0.58, '#e7d7be');
+              this.spawnArmorShardBurst(this.sparringPos, 10, 18.0);
+              this.audio.playArmorShatter(1.2);
+              this.setHardeningMsg('اصطدام المدرّع: أسقط العملاق أرضاً!');
+            }
+          }
+          if (this.armoredChargeTimer <= 0) {
+            this.titanAttackAction = 'none';
+            this.titanAttackTimer = 0;
+            this.vel.set(0, 0, 0);
+          }
+        } else if (
+          (this.titanAttackAction === 'armoredSlam' ||
+            this.titanAttackAction === 'armoredArmSlamR' ||
+            this.titanAttackAction === 'armoredArmSlamL') &&
+          !this.titanAttackFxFired &&
+          atkProg >= 0.56
+        ) {
+          this.titanAttackFxFired = true;
+          this.titan.root.updateMatrixWorld(true);
+          const impactSock =
+            this.titanAttackAction === 'armoredSlam'
+              ? this.titan.rightFootSocket
+              : this.titanAttackAction === 'armoredArmSlamR'
+                ? this.titan.rightHandSocket
+                : this.titan.leftHandSocket;
+          impactSock.getWorldPosition(_v1);
+          _v1.y = 0.25;
+          this.audio.playGroundSlamQuake();
+          this.camShake = Math.max(this.camShake, 2.05);
+          this.spawnShockwave(_v1, _worldUp, 5.0, 62.0, 0.78, '#e7d7be');
+          this.spawnShockwave(_v1, _worldUp, 3.0, 42.0, 0.58, '#fef08a');
+          // Burst massive rock boulders straight UP out of the cracked ground!
+          for (let i = 0; i < 24; i++) {
+            const ang = (i / 24) * Math.PI * 2 + Math.random() * 0.25;
+            const r = 4.5 + Math.random() * 14.0;
+            const s = 0.9 + Math.random() * 1.9;
+            const mesh = new THREE.Mesh(
+              new THREE.BoxGeometry(s, s * (0.85 + Math.random() * 0.6), s),
+              new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? '#78716c' : '#57534e', roughness: 0.92 })
+            );
+            const pos = new THREE.Vector3(_v1.x + Math.cos(ang) * r, 0.4, _v1.z + Math.sin(ang) * r);
+            mesh.position.copy(pos);
+            this.scene.add(mesh);
+            this.limbDebris.push({
+              mesh,
+              pos,
+              vel: new THREE.Vector3(
+                Math.cos(ang) * (10 + Math.random() * 14),
+                18 + Math.random() * 20,
+                Math.sin(ang) * (10 + Math.random() * 14)
+              ),
+              rotVel: new THREE.Vector3(
+                (Math.random() - 0.5) * 10,
+                (Math.random() - 0.5) * 10,
+                (Math.random() - 0.5) * 10
+              ),
+              age: 0,
+              life: 2.8,
+            });
+          }
+          for (let k = 0; k < 20; k++) {
+            this.spawnSprite(this.dustSprites, _v1, _worldUp, 22, 12 + Math.random() * 10, 5.2, 18.0, 1.1, 0.72);
+          }
+          // Ground Slam (C): quadrupeds/crawlers/small die with exploded heads; normal mindless explode legs & crawl!
+          for (let mi = 0; mi < this.mindlessTitans.length; mi++) {
+            const mt = this.mindlessTitans[mi];
+            if (mt.aiState === 'dying' || mt.aiState === 'dead') continue;
+            const d = Math.hypot(mt.pos.x - _v1.x, mt.pos.z - _v1.z);
+            if (d <= 44.0) {
+              const outX = (mt.pos.x - _v1.x) / Math.max(0.1, d);
+              const outZ = (mt.pos.z - _v1.z) / Math.max(0.1, d);
+              const isQuadruped = mt.species === 'abnormal' && mt.abnormalBehavior === 'quadruped';
+              const isSmall = mt.heightMeters <= 13.5;
+              if (isQuadruped || isSmall || mt.isCrawling || mt.aiState === 'bellyRecover') {
+                mt.vel.x += outX * 28.0;
+                mt.vel.z += outZ * 28.0;
+                mt.vel.y = Math.max(mt.vel.y, 18.0);
+                mt.isFalling = true;
+                this.killMindlessTitan(mt, true);
+              } else {
+                mt.vel.x += outX * 36.0;
+                mt.vel.z += outZ * 36.0;
+                mt.vel.y = Math.max(mt.vel.y, 24.0);
+                mt.isFalling = true;
+                this.severMindlessPart(mt, 'leftLowerLeg');
+                this.severMindlessPart(mt, 'rightLowerLeg');
+                mt.isCrawling = true;
+                mt.aiState = 'stunned';
+                mt.stunTimer = 2.8;
+              }
+            }
+          }
+          if (this.sparringActive && this.sparringState === 'idle') {
+            const dSp = Math.hypot(this.sparringPos.x - _v1.x, this.sparringPos.z - _v1.z);
+            if (dSp <= 44.0) {
+              this.sparringState = 'iceBroken';
+              this.sparringTimer = 0;
+              this.spawnShockwave(this.sparringPos, _worldUp, 4.0, 38.0, 0.58, '#e7d7be');
+              this.spawnArmorShardBurst(this.sparringPos, 10, 18.0);
+              this.audio.playArmorShatter(1.1);
+              this.setHardeningMsg('خبطة الأرض (C): أطاحت بالعملاق!');
+            }
+          }
+        }
+
         if (this.titanAttackTimer >= this.titanAttackDur) {
           this.titanAttackAction = 'none';
           this.titanAttackTimer = 0;
+          this.titanKickPrevFootValid = false;
           atkProg = 0;
         }
       }
@@ -11389,13 +13638,78 @@ export class OdmEngine {
       this.titan.root.rotation.y = this.playerYaw;
       const holdSideNow: 'none' | 'left' | 'right' =
         this.targetState === 'grabbed' ? this.targetHeldSide : 'none';
+      // Armored Titan: lower-leg armor regrows SILENTLY (no steam/smoke/sound) and PAUSES while either lower leg is missing!
+      if (this.titanType === 'armored') {
+        const bothLowerLegsIntact =
+          this.isTitanIntact('leftLowerLeg') && this.isTitanIntact('rightLowerLeg');
+        if (this.armoredLegArmorBroken && bothLowerLegsIntact) {
+          this.armoredLegArmorRegen = Math.min(1, this.armoredLegArmorRegen + dt / this.ARMORED_LEG_ARMOR_REGEN_DUR);
+          if (this.armoredLegArmorRegen >= 1) {
+            this.armoredLegArmorBroken = false;
+            this.armoredLegArmorRegen = 0;
+            this.setHardeningMsg('تجدّد درع الساقين السفلي! اضغط T لكسره وإتاحة الركض واندفاع (Z).');
+          }
+        }
+        const armoredMouthActive =
+          this.titanRoarAbilityTimer > 0 ||
+          this.titanAttackAction === 'eatL' ||
+          this.titanAttackAction === 'eatR';
+        if (armoredMouthActive) {
+          this.emitArmoredMouthCornerSmoke(dt);
+        }
+      }
+      // Female Titan jaw/cheek tearing during eating (eatL/eatR) & smooth skin regeneration afterward
+      const isFemaleEating =
+        this.titanType === 'female' &&
+        (this.titanAttackAction === 'eatL' || this.titanAttackAction === 'eatR') &&
+        atkProg >= 0.12;
+      if (isFemaleEating) {
+        this.femaleJawTear = Math.min(1, this.femaleJawTear + dt * 3.1);
+        if (!this.femaleJawTearBloodFired && atkProg >= 0.2) {
+          this.femaleJawTearBloodFired = true;
+          this.titan.root.updateMatrixWorld(true);
+          this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
+          for (let k = 0; k < 10; k++) {
+            this.spawnBloodDrop(this._titanMouthPos, 4.5, 2.2);
+          }
+          for (let k = 0; k < 6; k++) {
+            this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 3.0, 5.0, 1.5, 6.5, 1.2, 0.55);
+          }
+        }
+      } else {
+        this.femaleJawTearBloodFired = false;
+        const holdingOpenForIntenseRoar =
+          this.titanType === 'female' && this.titanRoarIntense && this.titanRoarAbilityTimer > 0.25;
+        if (this.titanType === 'female' && this.femaleJawTear > 0 && !holdingOpenForIntenseRoar) {
+          this.femaleJawTear = Math.max(0, this.femaleJawTear - dt * 0.34);
+          this.femaleJawTearSteamTimer -= dt;
+          if (this.femaleJawTearSteamTimer <= 0) {
+            this.femaleJawTearSteamTimer = 0.15;
+            this.titan.root.updateMatrixWorld(true);
+            this.titan.mouthSocket.getWorldPosition(this._titanMouthPos);
+            this.spawnSprite(this.titanSteamSprites, this._titanMouthPos, _worldUp, 2.2, 3.4, 1.1, 4.8, 0.95, 0.42);
+          }
+        } else if (this.titanType !== 'female') {
+          this.femaleJawTear = 0;
+        }
+      }
+
+      const titanPoseSpeed =
+        this.titanAttackAction === 'bullRush'
+          ? 48.0
+          : this.titanAttackAction === 'armoredCharge'
+            ? 46.0
+            : Math.hypot(this.vel.x, this.vel.z);
       const poseRes = this.titan.updatePose({
         dt,
         time: this.elapsed,
-        speed: Math.hypot(this.vel.x, this.vel.z),
+        speed: titanPoseSpeed,
         grounded: this.grounded,
         verticalVel: this.vel.y,
         formationProgress: 1,
+        jawTear: this.titanType === 'female' ? this.femaleJawTear : 0,
+        rearLegArmorBroken: this.titanType === 'armored' ? this.armoredLegArmorBroken : false,
+        rearLegArmorRegen: this.titanType === 'armored' ? this.armoredLegArmorRegen : 0,
         roarAmount:
           this.titanRoarAbilityTimer > 0
             ? Math.sin(Math.min(1, (this.TITAN_ROAR_DURATION - this.titanRoarAbilityTimer) / this.TITAN_ROAR_DURATION) * Math.PI)
@@ -11443,6 +13757,69 @@ export class OdmEngine {
                     ) * this.CRYSTAL_EJECT_WAVE
                   : 0,
       });
+
+      // Sweeping 3D kick arc ribbon & spiraling air/steam/spark wisps along kicking foot trajectory
+      const isHighKickNow = this.titanAttackAction === 'highKick' && atkProg >= 0.18 && atkProg <= 0.80;
+      const isRegKickNow =
+        (this.titanAttackAction === 'kickL' || this.titanAttackAction === 'kickR') &&
+        atkProg >= 0.18 &&
+        atkProg <= 0.64;
+      const emitKickTrail = isHighKickNow || isRegKickNow;
+      if (emitKickTrail) {
+        this.titan.root.updateMatrixWorld(true);
+        const isLeftLeg = this.titanAttackAction === 'kickL';
+        const kneeSock = isLeftLeg
+          ? this.titan.partSockets.leftLowerLeg
+          : this.titan.partSockets.rightLowerLeg;
+        const footSock = isLeftLeg ? this.titan.leftFootSocket : this.titan.rightFootSocket;
+        kneeSock.getWorldPosition(_v3);
+        footSock.getWorldPosition(_v4);
+        if (this.titanHardened) {
+          this.titanKickTrail.setColors('#0284c7', '#e0f2fe', isHighKickNow ? 0.96 : 0.82);
+        } else {
+          this.titanKickTrail.setColors('#cbd5e1', isHighKickNow ? '#fda4af' : '#fef08a', isHighKickNow ? 0.88 : 0.72);
+        }
+        this.titanKickTrail.update(dt, true, _v3, _v4);
+        this.titanKickFxTimer -= dt;
+        if (this.titanKickFxTimer <= 0) {
+          this.titanKickFxTimer = isHighKickNow ? 0.016 : 0.028;
+          if (this.titanKickPrevFootValid) {
+            _v2.subVectors(_v4, this.titanKickPrevFootPos);
+            if (_v2.lengthSq() > 0.01) {
+              _v2.normalize();
+              this.spawnSprite(
+                this.titanHardened ? this.blueSparkSprites : this.titanSteamSprites,
+                _v4,
+                _v2,
+                this.titanHardened ? 22 : 12,
+                this.titanHardened ? 6 : 8,
+                this.titanHardened ? 1.4 : 2.6,
+                this.titanHardened ? 0.4 : 9.8,
+                isHighKickNow ? 0.92 : 0.68,
+                isHighKickNow ? 0.36 : 0.3
+              );
+              if (isHighKickNow && !this.titanHardened) {
+                this.spawnSprite(this.sparkSprites, _v4, _v2, 18, 5, 1.35, 0.35, 0.78, 0.28);
+              }
+              if (isHighKickNow && Math.random() < 0.42) {
+                this.spawnShockwave(
+                  _v4,
+                  _v2,
+                  1.4,
+                  11.5,
+                  0.28,
+                  this.titanHardened ? '#7dd3fc' : '#f8fafc'
+                );
+              }
+            }
+          }
+          this.titanKickPrevFootPos.copy(_v4);
+          this.titanKickPrevFootValid = true;
+        }
+      } else {
+        this.titanKickPrevFootValid = false;
+        this.titanKickTrail.update(dt, false, _v3, _v4);
+      }
 
       // Fast 10s Titan eye/face regeneration + continuous blood & steam drip while ruined!
       if (this.titanFaceDamaged) {
@@ -11530,7 +13907,7 @@ export class OdmEngine {
           poseRes.footstepSide === 'left' ? this.titan.leftFootSocket : this.titan.rightFootSocket;
         fSock.getWorldPosition(this._titanFootPos);
         this._titanFootPos.y = 0.08;
-        const speedNow = Math.hypot(this.vel.x, this.vel.z);
+        const speedNow = titanPoseSpeed;
         const isTitanSprint = speedNow > 24;
         this.spawnTitanFootprint(this._titanFootPos.x, this._titanFootPos.z, this.playerYaw);
         this.spawnShockwave(
@@ -11560,11 +13937,50 @@ export class OdmEngine {
       }
     } else if (phase === 'napePeek') {
       // G key: partial nape exit! Legs tucked INSIDE nape flesh, body facing Titan's head, eyes wide OPEN!
+      // Titan KEEPS lost limbs, crawling posture on the ground, AND continues regenerating while player peeks!
       const inInside = this.camViewMode === 'inside';
       this.titanNapeOpen = THREE.MathUtils.damp(this.titanNapeOpen, 1, 7.5, dt);
       const tKeys = Object.keys(this.titanParts) as TitanPartKey[];
       const tStates: Partial<Record<TitanPartKey, PartState>> = {};
-      for (const k of tKeys) tStates[k] = this.titanParts[k].state;
+      const tRegens: Partial<Record<TitanPartKey, number>> = {};
+      const tWaiting: Partial<Record<TitanPartKey, boolean>> = {};
+      for (let i = 0; i < tKeys.length; i++) {
+        const k = tKeys[i];
+        const st = this.titanParts[k].state;
+        tStates[k] = st;
+        if (st === 'regenerating') {
+          tWaiting[k] = this.isTitanPartWaitingForParent(k);
+        }
+      }
+      for (let i = 0; i < tKeys.length; i++) {
+        const k = tKeys[i];
+        if (this.titanParts[k].state !== 'regenerating') continue;
+        if (tWaiting[k]) {
+          tRegens[k] = 0;
+          continue;
+        }
+        const partRegenDur = this.getTitanPartRegenDuration();
+        const next = (this.titanRegenTimers[k] ?? 0) + dt;
+        this.titanRegenTimers[k] = next;
+        tRegens[k] = THREE.MathUtils.clamp(next / partRegenDur, 0, 1);
+        if (next >= partRegenDur) {
+          this.titanParts[k].hp = this.titanParts[k].maxHp;
+          this.titanParts[k].state = 'ok';
+          delete this.titanRegenTimers[k];
+        }
+      }
+      if (this.titanType === 'armored') {
+        const bothLowerLegsIntact =
+          this.isTitanIntact('leftLowerLeg') && this.isTitanIntact('rightLowerLeg');
+        if (this.armoredLegArmorBroken && bothLowerLegsIntact) {
+          this.armoredLegArmorRegen = Math.min(1, this.armoredLegArmorRegen + dt / this.ARMORED_LEG_ARMOR_REGEN_DUR);
+          if (this.armoredLegArmorRegen >= 1) {
+            this.armoredLegArmorBroken = false;
+            this.armoredLegArmorRegen = 0;
+          }
+        }
+      }
+      const peekPen = this.getTitanMovePenalty();
 
       this.titan.root.position.copy(this.pos);
       this.titan.root.rotation.y = this.playerYaw;
@@ -11583,7 +13999,14 @@ export class OdmEngine {
         eyesOpenOverride: true,
         hideHead: this.camViewMode === 'first',
         insideView: inInside,
+        crawling: peekPen.crawling,
+        crawlArms: peekPen.crawlArms,
+        limping: peekPen.limping,
+        limpSide: peekPen.limpSide,
+        rearLegArmorBroken: this.titanType === 'armored' ? this.armoredLegArmorBroken : false,
+        rearLegArmorRegen: this.titanType === 'armored' ? this.armoredLegArmorRegen : 0,
         titanPartStates: tStates,
+        titanRegenProgress: tRegens,
         holdingSide: this.targetState === 'grabbed' ? this.targetHeldSide : 'none',
         holdGripActive: this.targetState === 'grabbed',
         faceDamaged: this.titanFaceDamaged,
@@ -11637,7 +14060,9 @@ export class OdmEngine {
         const k = tKeys[i];
         tStates[k] = this.titanParts[k].state;
         if (this.titanParts[k].state === 'regenerating') {
-          tRegens[k] = THREE.MathUtils.clamp((this.titanRegenTimers[k] ?? 0) / this.TITAN_REGEN_DURATION, 0, 1);
+          tRegens[k] = this.isTitanPartWaitingForParent(k)
+            ? 0
+            : THREE.MathUtils.clamp((this.titanRegenTimers[k] ?? 0) / this.getTitanPartRegenDuration(), 0, 1);
         }
       }
       this.titanNapeOpen = THREE.MathUtils.damp(this.titanNapeOpen, 1, 9, dt);
@@ -11647,6 +14072,7 @@ export class OdmEngine {
       }
       this.titan.root.position.copy(this.pos);
       this.titan.root.rotation.y = this.playerYaw;
+      const fallPen = this.getTitanMovePenalty();
       this.titan.updatePose({
         dt,
         time: this.elapsed,
@@ -11663,6 +14089,10 @@ export class OdmEngine {
         freeFall: !this.titanFallImpacted,
         freeFallDive: 0.45,
         legBuckle: this.titanLegBuckle,
+        crawling: this.titanFallImpacted && fallPen.crawling,
+        crawlArms: fallPen.crawlArms,
+        rearLegArmorBroken: this.titanType === 'armored' ? this.armoredLegArmorBroken : false,
+        rearLegArmorRegen: this.titanType === 'armored' ? this.armoredLegArmorRegen : 0,
         titanPartStates: tStates,
         titanRegenProgress: tRegens,
       });
@@ -11684,6 +14114,11 @@ export class OdmEngine {
       // Only jump out automatically on impact if player pressed F; otherwise allow pressing G to re-enter crawling Titan!
       if (this.titanFallImpacted && this.titanWaitForLandJump && this.titanFallImpactTimer >= 0.45) {
         this.titanWaitForLandJump = false;
+        this.carcassPartStates = this.snapshotTitanCarcassParts();
+        this.carcassCrawling = fallPen.crawling;
+        this.carcassCrawlArms = fallPen.crawlArms;
+        this.carcassRearLegArmorBroken = this.armoredLegArmorBroken;
+        this.carcassRearLegArmorRegen = this.armoredLegArmorRegen;
         this.titanPhase = 'emerging';
         this.titanPhaseTimer = 0.65;
         this.titanCarcassPos.copy(this.pos);
@@ -11777,10 +14212,11 @@ export class OdmEngine {
         this.carcassActive = true;
         this.carcassAge = 0;
         this.carcassNapeCut = 1;
+        this.carcassPartStates = this.snapshotTitanCarcassParts();
         this.pushHud();
       }
     } else if (phase === 'kneeling') {
-      const p = THREE.MathUtils.clamp(this.titanPhaseTimer / 1.45, 0, 1);
+      const p = THREE.MathUtils.clamp(this.titanPhaseTimer / 1.95, 0, 1);
       const kneelEase = p * p * (3 - 2 * p);
       this.titan.root.position.copy(this.titanCarcassPos);
       this.titan.root.rotation.y = this.titanCarcassYaw;
@@ -11792,14 +14228,32 @@ export class OdmEngine {
         verticalVel: 0,
         formationProgress: 1,
         roarAmount: 0,
-        kneelAmount: kneelEase,
+        kneelAmount: this.carcassCrawling ? 0 : kneelEase,
         napeCutAmount: 0,
         decomposeProgress: 0,
         boneDecayProgress: 0,
+        crawling: this.carcassCrawling,
+        crawlArms: this.carcassCrawlArms,
+        rearLegArmorBroken: this.titanType === 'armored' ? this.carcassRearLegArmorBroken : false,
+        rearLegArmorRegen: this.titanType === 'armored' ? this.carcassRearLegArmorRegen : 0,
+        titanPartStates: Object.keys(this.carcassPartStates).length > 0 ? this.carcassPartStates : undefined,
         holdingSide: this.carcassHoldMode && !this.carcassArmSnapped ? this.carcassHoldSide : 'none',
         holdGripActive: this.carcassHoldMode && !this.carcassArmSnapped && this.carcassHoldSide !== 'none',
       });
       this.titan.root.updateMatrixWorld(true);
+
+      // Massive chest-slam thud & dust shockwave as the Titan collapses flat onto the ground!
+      if (!this.collapseImpactFired && p >= 0.72) {
+        this.collapseImpactFired = true;
+        this.audio.playTitanCollapse();
+        this.camShake = Math.max(this.camShake, 1.15);
+        this.titan.chestSocket.getWorldPosition(_v1);
+        _v1.y = 0.3;
+        this.spawnShockwave(_v1, _worldUp, 4.5, 48.0, 0.72, '#d6c8b0');
+        for (let k = 0; k < 20; k++) {
+          this.spawnSprite(this.dustSprites, _v1, _worldUp, 22, 10 + Math.random() * 10, 4.6, 17.0, 1.4, 0.72);
+        }
+      }
 
       this.titanSteamTimer -= dt;
       if (this.titanSteamTimer <= 0) {
@@ -11819,7 +14273,7 @@ export class OdmEngine {
           );
         }
       }
-      if (this.titanPhaseTimer >= 1.45) {
+      if (this.titanPhaseTimer >= 1.95) {
         this.titanPhase = 'emerging';
         this.titanPhaseTimer = 0;
         this.exitEmergeFired = false;
@@ -11829,6 +14283,8 @@ export class OdmEngine {
       const cutOpen = THREE.MathUtils.clamp(t / 0.65, 0, 1);
       this.titan.root.position.copy(this.titanCarcassPos);
       this.titan.root.rotation.y = this.titanCarcassYaw;
+      const emergeCrawl = this.shouldCarcassStayCrawling(this.carcassPartStates, this.carcassCrawling);
+      this.carcassCrawling = emergeCrawl;
       this.titan.updatePose({
         dt,
         time: this.elapsed,
@@ -11837,13 +14293,20 @@ export class OdmEngine {
         verticalVel: 0,
         formationProgress: 1,
         roarAmount: 0,
-        kneelAmount: this.carcassHoldMode ? 0 : 1,
-        standHold: this.carcassHoldMode && !this.carcassArmSnapped,
-        eyesClosedOverride: this.carcassHoldMode,
+        kneelAmount: emergeCrawl || this.carcassHoldMode || this.titanType === 'armored' ? 0 : 1,
+        standHold:
+          !emergeCrawl &&
+          ((this.carcassHoldMode && !this.carcassArmSnapped) || this.titanType === 'armored'),
+        eyesClosedOverride: this.carcassHoldMode || this.titanType === 'armored',
         napeCutAmount: cutOpen,
         decomposeProgress: 0,
         boneDecayProgress: 0,
         legBuckle: this.titanLegBuckle,
+        crawling: emergeCrawl,
+        crawlArms: this.carcassCrawlArms,
+        rearLegArmorBroken: this.titanType === 'armored' ? this.carcassRearLegArmorBroken : false,
+        rearLegArmorRegen: this.titanType === 'armored' ? this.carcassRearLegArmorRegen : 0,
+        titanPartStates: Object.keys(this.carcassPartStates).length > 0 ? this.carcassPartStates : undefined,
         holdingSide: this.carcassHoldMode && !this.carcassArmSnapped ? this.carcassHoldSide : 'none',
         holdGripActive: this.carcassHoldMode && !this.carcassArmSnapped && this.carcassHoldSide !== 'none',
       });
@@ -11853,7 +14316,7 @@ export class OdmEngine {
 
       if (!this.exitEmergeFired) {
         this.exitEmergeFired = true;
-        this.audio.playTitanSteamBurst();
+        this.audio.playNapeFleshRip();
         for (let i = 0; i < 24; i++) {
           this.spawnSprite(
             this.titanSteamSprites,
@@ -11955,6 +14418,7 @@ export class OdmEngine {
         this.carcassActive = true;
         this.carcassAge = 0;
         this.carcassNapeCut = 1;
+        this.carcassPartStates = this.snapshotTitanCarcassParts();
 
         // Ensure all lost non-fatal parts are actively regenerating over 20s!
         const regenKeys: BodyPartKey[] = ['leftArm', 'rightArm', 'leftLeg', 'rightLeg', 'lowerTorso'];
@@ -12056,7 +14520,7 @@ export class OdmEngine {
   }
 
   private updateTargetScout(dt: number) {
-    if (this.role !== 'shifter' || this.titanType !== 'attack') {
+    if (this.role !== 'shifter') {
       this.targetScout.root.visible = false;
       return;
     }
@@ -12072,12 +14536,18 @@ export class OdmEngine {
     if (this.targetStunTimer > 0) this.targetStunTimer = Math.max(0, this.targetStunTimer - dt);
 
     if (this.targetState === 'grabbed') {
-      const side = this.carcassActive && this.carcassHoldMode ? this.carcassHoldSide : this.targetHeldSide;
-      const hSock = side === 'left' ? this.titan.leftHandSocket : this.titan.rightHandSocket;
-      this.titan.root.updateMatrixWorld(true);
+      const archHolder = this.archivedCarcasses.find((c) => c.holdsTarget && !c.armSnapped);
+      const holderRig = archHolder ? archHolder.rig : this.titan;
+      const side = archHolder
+        ? archHolder.holdSide
+        : this.carcassActive && this.carcassHoldMode
+          ? this.carcassHoldSide
+          : this.targetHeldSide;
+      const hSock = side === 'left' ? holderRig.leftHandSocket : holderRig.rightHandSocket;
+      holderRig.root.updateMatrixWorld(true);
       hSock.getWorldPosition(this.targetPos);
       this.targetVel.set(0, 0, 0);
-      this.targetYaw = this.titan.root.rotation.y + Math.PI;
+      this.targetYaw = holderRig.root.rotation.y + Math.PI;
     } else if (this.targetState === 'thrown') {
       this.targetVel.y -= 36.0 * dt;
       this.targetPos.addScaledVector(this.targetVel, dt);
@@ -12259,9 +14729,10 @@ export class OdmEngine {
       if (src.state === 'regenerating') {
         const waiting = this.isTitanPartWaitingForParent(tk);
         titanRegenWaiting[tk] = waiting;
+        const partRegenDur = this.getTitanPartRegenDuration();
         const timerVal = this.titanRegenTimers[tk] ?? 0;
-        titanRegenProgress[tk] = waiting ? 0 : THREE.MathUtils.clamp(timerVal / this.TITAN_REGEN_DURATION, 0, 1);
-        titanRegenSeconds[tk] = Math.max(0, Math.ceil(this.TITAN_REGEN_DURATION - timerVal));
+        titanRegenProgress[tk] = waiting ? 0 : THREE.MathUtils.clamp(timerVal / partRegenDur, 0, 1);
+        titanRegenSeconds[tk] = Math.max(0, Math.ceil(partRegenDur - timerVal));
       }
     }
     const tPen = this.getTitanMovePenalty();
@@ -12384,6 +14855,8 @@ export class OdmEngine {
       titanRoarCooldown: Number(this.titanRoarCooldown.toFixed(1)),
       titanRoarActive: this.titanRoarAbilityTimer > 0,
       titanRoarDistort: Number(this.titanRoarDistort.toFixed(2)),
+      armoredLegArmorBroken: this.armoredLegArmorBroken,
+      armoredLegArmorRegen: Number(this.armoredLegArmorRegen.toFixed(2)),
       mindlessArenaActive: this.mindlessArenaActive,
       mindlessCount: (() => {
         let c = 0;
@@ -12452,6 +14925,11 @@ export class OdmEngine {
 
   private tick = () => {
     if (this.disposed) return;
+    if (this.studioPaused) {
+      this.lastTs = performance.now();
+      this.scheduleNext();
+      return;
+    }
     const now = performance.now();
 
     // Respect user FPS limit (0 = unlimited) without ever slowing physics speed
@@ -12489,6 +14967,7 @@ export class OdmEngine {
     this.stepPhysics(dt);
     if (this.started) this.updateAimTarget();
 
+    this.syncCustomTitanOverlays();
     this.renderer.render(this.scene, this.camera);
 
     this.hudTimer += dt;
@@ -12524,14 +15003,22 @@ export class OdmEngine {
     this.world.dispose();
     this.scout.dispose();
     this.targetScout.dispose();
+    this.clearArchivedCarcasses();
     this.attackTitan.dispose();
     this.femaleTitan.dispose();
+    this.armoredTitan.dispose();
     this.grabberTitan.dispose();
+    this.grabberArmoredTitan.dispose();
     this.sharedDiamondChunkGeo?.dispose();
     this.sharedDiamondChunkPrismGeo?.dispose();
     this.sharedDiamondChunkMat?.dispose();
     this.sharedDiamondChunkBrightMat?.dispose();
     this.frozenTitan.dispose();
+    this.frozenFemaleTitan.dispose();
+    this.sparringTitan.dispose();
+    this.sparringArmoredTitan.dispose();
+    this.sparringIceMask.geometry.dispose();
+    this.sparringIceMaskMat.dispose();
     this.clearCrystalEnvironment();
     this.clearMindlessTitans();
     this.lightning.dispose();
@@ -12553,6 +15040,7 @@ export class OdmEngine {
     this.ffRightFootTrail.dispose();
     this.leftBladeTrail.dispose();
     this.rightBladeTrail.dispose();
+    this.titanKickTrail.dispose();
     this.fxGeos.forEach((g) => g.dispose());
     this.fxMats.forEach((m) => m.dispose());
     if (this.envMapTexture) {

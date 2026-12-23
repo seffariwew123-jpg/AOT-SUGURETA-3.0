@@ -306,6 +306,12 @@ export class BladeArcTrail {
     this.geo.setDrawRange(0, 0);
   }
 
+  public setColors(baseColor: string, tipColor: string, opacity?: number) {
+    this.mat.uniforms.uBaseColor.value.set(baseColor);
+    this.mat.uniforms.uTipColor.value.set(tipColor);
+    if (opacity !== undefined) this.mat.uniforms.uOpacity.value = opacity;
+  }
+
   public update(dt: number, emitting: boolean, basePos: THREE.Vector3, tipPos: THREE.Vector3) {
     for (let i = 0; i < this.maxPoints; i++) {
       if (!this.active[i]) continue;
